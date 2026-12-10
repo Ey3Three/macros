@@ -1,0 +1,9 @@
+{
+  "name": "macros",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/sync.test.mjs",
+    "notion:sync": "node scripts/notion-sync.mjs"
+  }
+}

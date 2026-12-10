@@ -1,0 +1,255 @@
+// Macro Log sync: keeps the log the same on phone and laptop through one
+// private GitHub gist (macros.json). The hourly GitHub Action
+// (scripts/notion-sync.mjs) copies it into the Nutrition Dashboard in Notion.
+// Merge rules: newest change wins per food, weigh-in and meal entry; deletions stick.
+(function () {
+  'use strict';
+  const GIST_FILE = 'macros.json';
+  const SETTINGS_KEY = 'macros.sync.v1';
+  const API = 'https://api.github.com';
+  const now = () => new Date().toISOString();
+  const later = (a, b) => (a || '') > (b || '');
+
+  function ensure(data) {
+    data.meta = data.meta || {};
+    const m = data.meta;
+    m.stamp = m.stamp || {};
+    ['days', 'foods', 'weights'].forEach((k) => { m.stamp[k] = m.stamp[k] || {}; });
+    m.deleted = m.deleted || {};
+    ['entries', 'foods', 'weights'].forEach((k) => { m.deleted[k] = m.deleted[k] || {}; });
+    m.notion = m.notion || {};
+    ['foods', 'weights', 'entries', 'entrySv'].forEach((k) => { m.notion[k] = m.notion[k] || {}; });
+    return data;
+  }
+
+  function touch(data, coll, id) {
+    ensure(data);
+    const t = now();
+    if (coll === 'meta' && id === 'profile') data.meta.stamp.profile = t;
+    else if (data.meta.stamp[coll]) {
+      data.meta.stamp[coll][id] = t;
+      if (coll === 'foods') delete data.meta.deleted.foods[id];
+      if (coll === 'weights') delete data.meta.deleted.weights[id];
+    }
+  }
+
+  function tomb(data, coll, id) {
+    ensure(data);
+    if (coll === 'foods' || coll === 'weights') data.meta.deleted[coll][id] = now();
+    if (coll === 'days') data.meta.stamp.days[id] = now();
+  }
+
+  /** Called by saveDay with the day before and after: stamps changed entries, records removed ones. */
+  function dayChanged(data, date, before, after) {
+    ensure(data);
+    const t = now();
+    const old = new Map((before.entries || []).map((e) => [e.id, JSON.stringify({ ...e, u: undefined })]));
+    (after.entries || []).forEach((e) => {
+      if (old.get(e.id) !== JSON.stringify({ ...e, u: undefined })) e.u = t;
+    });
+    const keep = new Set((after.entries || []).map((e) => e.id));
+    (before.entries || []).forEach((e) => { if (!keep.has(e.id)) data.meta.deleted.entries[e.id] = t; });
+    data.meta.stamp.days[date] = t;
+  }
+
+  function mergeMax(a, b) {
+    const out = { ...a };
+    Object.entries(b || {}).forEach(([k, v]) => { if (later(v, out[k])) out[k] = v; });
+    return out;
+  }
+
+  function merge(A, B) {
+    const a = ensure(JSON.parse(JSON.stringify(A)));
+    const b = ensure(JSON.parse(JSON.stringify(B)));
+    const deleted = {
+      entries: mergeMax(a.meta.deleted.entries, b.meta.deleted.entries),
+      foods: mergeMax(a.meta.deleted.foods, b.meta.deleted.foods),
+      weights: mergeMax(a.meta.deleted.weights, b.meta.deleted.weights),
+    };
+    const stamp = {
+      days: mergeMax(a.meta.stamp.days, b.meta.stamp.days),
+      foods: mergeMax(a.meta.stamp.foods, b.meta.stamp.foods),
+      weights: mergeMax(a.meta.stamp.weights, b.meta.stamp.weights),
+      profile: later(b.meta.stamp.profile, a.meta.stamp.profile) ? b.meta.stamp.profile : a.meta.stamp.profile,
+    };
+    const keyed = (coll) => {
+      const out = {};
+      new Set([...Object.keys(a[coll] || {}), ...Object.keys(b[coll] || {})]).forEach((k) => {
+        const sa = a.meta.stamp[coll][k];
+        const sb = b.meta.stamp[coll][k];
+        const win = !(k in (a[coll] || {})) ? b[coll][k] : !(k in (b[coll] || {})) ? a[coll][k] : later(sb, sa) ? b[coll][k] : a[coll][k];
+        const del = deleted[coll][k];
+        if (win !== undefined && !(del && !later(stamp[coll][k], del))) out[k] = win;
+      });
+      return out;
+    };
+    const days = {};
+    new Set([...Object.keys(a.days || {}), ...Object.keys(b.days || {})]).forEach((d) => {
+      const da = (a.days || {})[d] || { date: d, entries: [], done: {} };
+      const db = (b.days || {})[d] || { date: d, entries: [], done: {} };
+      const byId = new Map();
+      [...(da.entries || []), ...(db.entries || [])].forEach((e) => {
+        if (deleted.entries[e.id] && !later(e.u, deleted.entries[e.id])) return;
+        const have = byId.get(e.id);
+        if (!have || later(e.u, have.u)) byId.set(e.id, e);
+      });
+      const newer = later(b.meta.stamp.days[d], a.meta.stamp.days[d]) ? db : da;
+      days[d] = { date: d, entries: [...byId.values()], done: newer.done || {} };
+    });
+    const notion = {};
+    ['foods', 'weights', 'entries', 'entrySv'].forEach((k) => { notion[k] = { ...b.meta.notion[k], ...a.meta.notion[k] }; });
+    return {
+      days,
+      foods: keyed('foods'),
+      weights: keyed('weights'),
+      profile: later(b.meta.stamp.profile, a.meta.stamp.profile) ? b.profile : a.profile || b.profile,
+      meta: { stamp, deleted, notion, notionSyncedAt: later(b.meta.notionSyncedAt, a.meta.notionSyncedAt) ? b.meta.notionSyncedAt : a.meta.notionSyncedAt },
+    };
+  }
+
+  // ---------- GitHub gist ----------
+  async function gh(token, path, init = {}) {
+    const res = await fetch(API + path, {
+      ...init,
+      headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'X-GitHub-Api-Version': '2022-11-28', ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
+    });
+    if (res.status === 401) throw new Error('GitHub rejected the token.');
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error('GitHub returned ' + res.status + '.');
+    return res.json();
+  }
+  async function findGist(token) {
+    for (let page = 1; page <= 10; page++) {
+      const gists = await gh(token, '/gists?per_page=100&page=' + page);
+      if (!gists || !gists.length) return undefined;
+      const hit = gists.find((g) => g.files && g.files[GIST_FILE]);
+      if (hit) return hit.id;
+    }
+    return undefined;
+  }
+  async function readGist(token, id) {
+    const g = await gh(token, '/gists/' + id);
+    const f = g && g.files && g.files[GIST_FILE];
+    if (!f) return null;
+    const text = f.truncated ? await (await fetch(f.raw_url)).text() : f.content;
+    try { return JSON.parse(text); } catch { return null; }
+  }
+  async function writeGist(token, id, data) {
+    const files = { [GIST_FILE]: { content: JSON.stringify(data) } };
+    if (id) { await gh(token, '/gists/' + id, { method: 'PATCH', body: JSON.stringify({ files }) }); return id; }
+    const c = await gh(token, '/gists', { method: 'POST', body: JSON.stringify({ description: 'Macro Log (private, synced by the app)', public: false, files }) });
+    return c.id;
+  }
+
+  // ---------- settings and saved tokens ----------
+  const settings = () => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch { return {}; } };
+  const saveSettings = (s) => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch { /* ignore */ } };
+
+  async function savedToken() {
+    try {
+      const j = JSON.parse(localStorage.getItem('yogaJourney.sync.v1') || '{}');
+      if (j.token) return j.token;
+      const f = JSON.parse(localStorage.getItem('focus.sync.v1') || '{}');
+      if (f.token) return f.token;
+    } catch { /* ignore */ }
+    try {
+      const dbs = indexedDB.databases ? await indexedDB.databases() : [];
+      if (!dbs.some((d) => d.name === 'study')) return null;
+      return await new Promise((resolve) => {
+        const req = indexedDB.open('study');
+        req.onerror = () => resolve(null);
+        req.onsuccess = () => {
+          const db = req.result;
+          try {
+            const g = db.transaction('kv', 'readonly').objectStore('kv').get('settings');
+            g.onsuccess = () => { db.close(); resolve((g.result && g.result.gistToken) || null); };
+            g.onerror = () => { db.close(); resolve(null); };
+          } catch { db.close(); resolve(null); }
+        };
+      });
+    } catch { return null; }
+  }
+
+  // ---------- runtime ----------
+  let app = null;
+  let busy = false;
+  let timer = null;
+  let last = 0;
+
+  function chip(text, ok) {
+    const el = document.getElementById('storeChip');
+    if (!el) return;
+    el.classList.toggle('ok', !!ok);
+    el.lastElementChild.textContent = text;
+  }
+
+  async function syncNow() {
+    const s = settings();
+    if (!app) return;
+    if (!s.token) { chip('This device only', false); return; }
+    if (busy) { schedule(); return; }
+    busy = true;
+    chip('Syncing…', false);
+    try {
+      let id = s.gistId;
+      let remote = id ? await readGist(s.token, id) : null;
+      if (!remote) { id = await findGist(s.token); remote = id ? await readGist(s.token, id) : null; }
+      const local = ensure(JSON.parse(JSON.stringify(app.data())));
+      const merged = remote ? merge(local, remote) : local;
+      if (!remote || JSON.stringify(merged) !== JSON.stringify(remote)) id = await writeGist(s.token, id, merged);
+      saveSettings({ ...settings(), gistId: id, lastSync: now() });
+      if (JSON.stringify(merged) !== JSON.stringify(local)) app.apply(merged);
+      last = Date.now();
+      chip('Synced', true);
+    } catch (err) {
+      chip('Saved here · sync later', false);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(syncNow, 2000);
+  }
+
+  function renderSetup() {
+    const slot = document.getElementById('syncSetup');
+    if (!slot) return;
+    const s = settings();
+    if (s.token) {
+      slot.innerHTML = '<p class="small muted" style="margin:0 0 8px">Syncing between devices through a private GitHub gist. Every hour, new foods, meals and weigh-ins also go to your Nutrition Dashboard in Notion.</p><div class="actions"><button class="btn sm" type="button" id="syncNowBtn">Sync now</button><button class="btn link" type="button" id="syncOff">Stop syncing on this device</button></div>';
+      document.getElementById('syncNowBtn').onclick = syncNow;
+      document.getElementById('syncOff').onclick = () => { saveSettings({}); renderSetup(); chip('This device only', false); };
+      return;
+    }
+    slot.innerHTML = '<p class="small muted" style="margin:0 0 8px">Paste a GitHub token that has only the gist scope. It stays on this device.</p><div class="actions"><input type="password" id="tokIn" autocomplete="off" placeholder="GitHub token" style="width:220px" aria-label="GitHub token"><button class="btn sm" type="button" id="tokSave">Save</button><span id="tokFound"></span></div>';
+    const save = (t) => { if (!t) return; saveSettings({ token: t.trim() }); renderSetup(); syncNow(); };
+    document.getElementById('tokSave').onclick = () => save(document.getElementById('tokIn').value);
+    savedToken().then((t) => {
+      if (!t) return;
+      const f = document.getElementById('tokFound');
+      if (!f) return;
+      f.innerHTML = '<button class="btn link" type="button">Use the token saved on this device</button>';
+      f.firstChild.onclick = () => save(t);
+    });
+  }
+
+  window.MacroSync = {
+    ensure, touch, tomb, dayChanged, merge,
+    changed: schedule,
+    start(hooks) {
+      app = hooks;
+      renderSetup();
+      syncNow();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && Date.now() - last > 60000) syncNow();
+      });
+      window.addEventListener('online', syncNow);
+    },
+  };
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  }
+})();

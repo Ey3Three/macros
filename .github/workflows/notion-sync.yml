@@ -1,0 +1,27 @@
+name: Sync Macro Log with Notion
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '29 * * * *' # every hour
+
+permissions:
+  contents: read
+
+concurrency:
+  group: notion-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Sync the gist with the Nutrition Dashboard
+        run: npm run notion:sync
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
