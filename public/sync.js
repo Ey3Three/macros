@@ -36,12 +36,13 @@
   }
 
   function ensure(data) {
+    data.presets = data.presets || {};
     data.meta = data.meta || {};
     const m = data.meta;
     m.stamp = m.stamp || {};
-    ['days', 'foods', 'weights', 'done'].forEach((k) => { m.stamp[k] = m.stamp[k] || {}; });
+    ['days', 'foods', 'weights', 'presets', 'done'].forEach((k) => { m.stamp[k] = m.stamp[k] || {}; });
     m.deleted = m.deleted || {};
-    ['entries', 'foods', 'weights'].forEach((k) => { m.deleted[k] = m.deleted[k] || {}; });
+    ['entries', 'foods', 'weights', 'presets'].forEach((k) => { m.deleted[k] = m.deleted[k] || {}; });
     m.notion = m.notion || {};
     ['foods', 'weights', 'entries', 'entrySv'].forEach((k) => { m.notion[k] = m.notion[k] || {}; });
     return data;
@@ -53,14 +54,13 @@
     if (coll === 'meta' && id === 'profile') data.meta.stamp.profile = t;
     else if (data.meta.stamp[coll]) {
       data.meta.stamp[coll][id] = t;
-      if (coll === 'foods') delete data.meta.deleted.foods[id];
-      if (coll === 'weights') delete data.meta.deleted.weights[id];
+      if (coll === 'foods' || coll === 'weights' || coll === 'presets') delete data.meta.deleted[coll][id];
     }
   }
 
   function tomb(data, coll, id) {
     ensure(data);
-    if (coll === 'foods' || coll === 'weights') data.meta.deleted[coll][id] = now();
+    if (coll === 'foods' || coll === 'weights' || coll === 'presets') data.meta.deleted[coll][id] = now();
     if (coll === 'days') data.meta.stamp.days[id] = now();
   }
 
@@ -95,11 +95,13 @@
       entries: mergeMax(a.meta.deleted.entries, b.meta.deleted.entries),
       foods: mergeMax(a.meta.deleted.foods, b.meta.deleted.foods),
       weights: mergeMax(a.meta.deleted.weights, b.meta.deleted.weights),
+      presets: mergeMax(a.meta.deleted.presets, b.meta.deleted.presets),
     };
     const stamp = {
       days: mergeMax(a.meta.stamp.days, b.meta.stamp.days),
       foods: mergeMax(a.meta.stamp.foods, b.meta.stamp.foods),
       weights: mergeMax(a.meta.stamp.weights, b.meta.stamp.weights),
+      presets: mergeMax(a.meta.stamp.presets, b.meta.stamp.presets),
       done: mergeMax(a.meta.stamp.done, b.meta.stamp.done),
       profile: later(b.meta.stamp.profile, a.meta.stamp.profile) ? b.meta.stamp.profile : a.meta.stamp.profile,
     };
@@ -156,6 +158,7 @@
       days,
       foods: keyed('foods'),
       weights: keyed('weights'),
+      presets: keyed('presets'),
       profile: later(b.meta.stamp.profile, a.meta.stamp.profile) ? b.profile : a.profile || b.profile,
       meta: { stamp, deleted, notion, notionSyncedAt: bNewerNotion ? b.meta.notionSyncedAt : a.meta.notionSyncedAt },
     };

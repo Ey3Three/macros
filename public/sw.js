@@ -1,6 +1,16 @@
 // Offline shell: the page loads from cache, then updates in the background. GitHub calls always go to the network.
-const CACHE = 'macros-v2';
-const SHELL = ['./', 'index.html', 'sync.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'macros-v3';
+const SHELL = [
+  './',
+  './index.html',
+  './styles.css',
+  './domain.js',
+  './sync.js',
+  './app.js',
+  './manifest.webmanifest',
+  './icon-192.png',
+  './icon-512.png',
+];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(
@@ -29,7 +39,7 @@ self.addEventListener('fetch', (e) => {
         return await net;
       } catch {
         if (e.request.mode === 'navigate') {
-          return (await c.match('./')) || (await c.match('index.html')) || new Response('Offline', { status: 503 });
+          return (await c.match('./')) || (await c.match('./index.html')) || new Response('Offline', { status: 503 });
         }
         return new Response('Offline', { status: 503 });
       }

@@ -18,26 +18,35 @@ const {
   detectTitleProp,
 } = await import('../scripts/notion-sync.mjs');
 
-// Load pure domain helpers directly from public/index.html's inline <script>
-const indexHtml = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
-const scriptMatch = indexHtml.match(/<script>([\s\S]*?)<\/script>/);
-assert.ok(scriptMatch, 'public/index.html must contain an inline <script>');
+// Load pure domain helpers directly from public/domain.js (no DOM/window required)
+const domainSrc = readFileSync(new URL('../public/domain.js', import.meta.url), 'utf8');
+const origWin = globalThis.window;
 const origDoc = globalThis.document;
+delete globalThis.window;
 delete globalThis.document;
 try {
-  vm.runInThisContext(scriptMatch[1], { filename: 'public/index.html' });
+  vm.runInThisContext(domainSrc, { filename: 'public/domain.js' });
 } finally {
+  globalThis.window = origWin;
   globalThis.document = origDoc;
 }
 const {
   r2,
+  shiftDay,
+  calc,
+  weightRate,
+  trendSeries,
+  adaptiveTdee,
   isCheckinDue,
   checkinAdjustment,
   coachLine,
   validateBackup,
   mergeFoodRecord,
   canLogSimDelta,
-} = globalThis.MacroHelpers;
+  buildPresetFromEntries,
+  presetTotals,
+  cloneMealEntries,
+} = globalThis.MacroDomain;
 
 const base = () => ensure({ days: {}, foods: {}, weights: {}, profile: { targets: {} } });
 const entry = (id, u, servings = 1) => ({ id, meal: 'lunch', name: 'Eggs', servings, per: { p: 12, c: 1, f: 10, kcal: 142 }, u });
@@ -291,9 +300,10 @@ test('canonical equality ignores object key ordering and prevents redundant Gist
     meta: {
       notionSyncedAt: undefined,
       notion: { entrySv: {}, entries: {}, weights: {}, foods: {} },
-      deleted: { weights: {}, foods: {}, entries: {} },
-      stamp: { done: {}, weights: {}, foods: {}, days: {} },
+      deleted: { presets: {}, weights: {}, foods: {}, entries: {} },
+      stamp: { done: {}, presets: {}, weights: {}, foods: {}, days: {} },
     },
+    presets: {},
     days: { '2026-12-09': { done: { lunch: true }, entries: [{ u: '2026-12-09T12:00:00Z', per: { kcal: 142, f: 10, c: 1, p: 12 }, servings: 1, name: 'Eggs', meal: 'lunch', id: 'e1' }], date: '2026-12-09' } },
     foods: { oats: { per: { kcal: 310, f: 6, c: 54, p: 10 }, name: 'Oats' } },
     weights: { '2026-12-09': { lb: 218.5 } },
@@ -550,4 +560,161 @@ test('notion-sync detectTitleProp discovers Daily Food Log title property dynami
   assert.equal(detectTitleProp([{ properties: { Date: { type: 'date' }, Meal: { type: 'title' } } }]), 'Meal');
   assert.equal(detectTitleProp([{ properties: { '': { type: 'title' }, Servings: { type: 'number' } } }]), '');
   assert.equal(detectTitleProp([{ properties: { Date: { type: 'date' } } }], 'Title'), 'Title');
+});
+
+test('presets merge: concurrent presets survive, newest edit wins, deletions stick, legacy payloads supported', () => {
+  const pA = { id: 'p1', name: 'Oats & Whey', meal: 'breakfast', items: [{ name: 'Oats', servings: 1, per: { p: 10, c: 54, f: 6, kcal: 310 } }] };
+  const pB = { id: 'p2', name: 'Chicken Bowl', meal: 'lunch', items: [{ name: 'Chicken', servings: 1, per: { p: 52, c: 0, f: 6, kcal: 262 } }] };
+
+  // Concurrent creation on two devices
+  const a = base();
+  a.presets.p1 = pA;
+  a.meta.stamp.presets.p1 = '2026-12-10T08:00:00.000Z';
+
+  const b = base();
+  b.presets.p2 = pB;
+  b.meta.stamp.presets.p2 = '2026-12-10T12:00:00.000Z';
+
+  const ab = merge(a, b);
+  const ba = merge(b, a);
+  assert.deepEqual(Object.keys(ab.presets).sort(), ['p1', 'p2']);
+  assert.deepEqual(Object.keys(ba.presets).sort(), ['p1', 'p2']);
+
+  // Newest edit wins
+  const edited = JSON.parse(JSON.stringify(ab));
+  edited.presets.p1 = { ...pA, name: 'Power Oats' };
+  edited.meta.stamp.presets.p1 = '2026-12-10T15:00:00.000Z';
+  assert.equal(merge(ab, edited).presets.p1.name, 'Power Oats');
+  assert.equal(merge(edited, ab).presets.p1.name, 'Power Oats');
+
+  // Deleted preset stays deleted
+  const deletedCopy = JSON.parse(JSON.stringify(edited));
+  delete deletedCopy.presets.p2;
+  tomb(deletedCopy, 'presets', 'p2');
+  assert.equal(merge(edited, deletedCopy).presets.p2, undefined);
+  assert.equal(merge(deletedCopy, edited).presets.p2, undefined);
+
+  // Backwards compatibility with legacy payload missing presets completely
+  const legacy = { days: {}, foods: {}, weights: {}, profile: { targets: {} } };
+  const mergedLegacy = merge(a, legacy);
+  assert.equal(mergedLegacy.presets.p1.name, 'Oats & Whey');
+});
+
+test('domain helpers: buildPresetFromEntries and presetTotals clone items cleanly without mutating sources', () => {
+  const srcEntries = [
+    { id: 'e1', meal: 'breakfast', name: 'Oats', servings: 1.5, per: { p: 10, c: 54, f: 6, kcal: 310 }, u: '2026-12-10T08:00:00Z' },
+    { id: 'e2', meal: 'breakfast', name: 'Whey', servings: 1, per: { p: 25, c: 2, f: 1, kcal: 117 } },
+  ];
+  const preset = buildPresetFromEntries('  Morning Fuel  ', 'breakfast', srcEntries, () => 'preset-1');
+  assert.equal(preset.id, 'preset-1');
+  assert.equal(preset.name, 'Morning Fuel');
+  assert.equal(preset.meal, 'breakfast');
+  assert.equal(preset.items.length, 2);
+  assert.equal(preset.items[0].servings, 1.5);
+  assert.equal(preset.items[0].id, undefined);
+  assert.equal(preset.items[0].u, undefined);
+
+  // Mutating preset must not mutate source entries
+  preset.items[0].per.p = 999;
+  assert.equal(srcEntries[0].per.p, 10);
+
+  // Restore and check totals
+  preset.items[0].per.p = 10;
+  const tot = presetTotals(preset);
+  assert.equal(tot.kcal, 310 * 1.5 + 117);
+  assert.equal(tot.p, 10 * 1.5 + 25);
+
+  // Invalid inputs return null
+  assert.equal(buildPresetFromEntries('   ', 'breakfast', srcEntries), null);
+  assert.equal(buildPresetFromEntries('Empty', 'breakfast', []), null);
+
+  // Backup validation accepts valid presets and rejects invalid presets
+  assert.doesNotThrow(() => validateBackup({ days: {}, presets: { 'preset-1': preset } }));
+  assert.throws(() => validateBackup({ days: {}, presets: [] }), /Invalid "presets"/);
+  assert.throws(() => validateBackup({ days: {}, presets: { bad: { items: 'nope' } } }), /Invalid preset record/);
+});
+
+test('domain helpers: cloneMealEntries generates fresh IDs, preserves macros/servings, and isolates source objects', () => {
+  const src = [
+    { id: 'old-1', meal: 'breakfast', name: 'Eggs', servings: 2, per: { p: 12, c: 1, f: 10, kcal: 142 }, u: '2026-12-09T08:00:00Z' },
+    { id: 'old-2', meal: 'lunch', name: 'Shake', servings: 1, per: { p: 25, c: 2, f: 1, kcal: 117 }, quick: true },
+  ];
+  let seq = 0;
+  const nextId = () => `fresh-${++seq}`;
+
+  // Whole-day clone preserves each entry's original meal
+  const whole = cloneMealEntries(src, null, nextId);
+  assert.deepEqual(whole.map((e) => e.id), ['fresh-1', 'fresh-2']);
+  assert.deepEqual(whole.map((e) => e.meal), ['breakfast', 'lunch']);
+  assert.equal(whole[0].servings, 2);
+  assert.equal(whole[0].u, undefined);
+  assert.equal(whole[1].quick, true);
+
+  // Mutating cloned entry does not affect source
+  whole[0].per.kcal = 9999;
+  whole[0].servings = 5;
+  assert.equal(src[0].per.kcal, 142);
+  assert.equal(src[0].servings, 2);
+
+  // Target meal override redirects all cloned items
+  const targeted = cloneMealEntries(src, 'dinner', nextId);
+  assert.deepEqual(targeted.map((e) => e.meal), ['dinner', 'dinner']);
+  assert.deepEqual(targeted.map((e) => e.id), ['fresh-3', 'fresh-4']);
+});
+
+test('domain helpers: pure calc, trendSeries, weightRate, and adaptiveTdee work without DOM', () => {
+  assert.equal(shiftDay('2026-12-10', -1), '2026-12-09');
+  const plan = calc({ sex: 'm', age: 30, ft: 6, inch: 0, weight: 200, act: '1.55', goal: 'recomp', pro: 1, fat: 27 });
+  assert.ok(plan && plan.kcal > 2000 && plan.p === 200);
+
+  const weights = new Map([
+    ['2026-12-01', 210],
+    ['2026-12-05', 209.5],
+    ['2026-12-10', 209],
+  ]);
+  const series = trendSeries(weights);
+  assert.equal(series.length, 3);
+  assert.equal(series[0].t, 210);
+  assert.ok(series[2].t < 210);
+
+  const rate = weightRate(weights, '2026-12-10', 14);
+  assert.ok(rate && rate.slope < 0 && rate.n === 3);
+
+  const days = {};
+  for (let i = 0; i < 12; i++) {
+    const d = shiftDay('2026-12-10', -i);
+    days[d] = { date: d, entries: [{ meal: 'lunch', name: 'Meal', servings: 1, per: { p: 180, c: 200, f: 70, kcal: 2150 } }] };
+  }
+  const tdee = adaptiveTdee(weights, days, '2026-12-10');
+  assert.ok(tdee && tdee.days === 12 && tdee.tdee > 2150);
+});
+
+test('public/index.html has zero inline scripts, external static assets, and strict script-src self CSP', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+
+  // External stylesheet & zero inline <style> blocks
+  assert.match(html, /<link\s+rel="stylesheet"\s+href="\.\/styles\.css"\s*>/i);
+  assert.equal(/<style\b/i.test(html), false, 'index.html should not contain inline <style> blocks');
+
+  // External deferred scripts & zero inline <script> blocks
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  assert.equal(scripts.length, 3, 'index.html should load exactly 3 external scripts');
+  const srcs = scripts.map((m) => {
+    assert.equal(m[2].trim(), '', 'inline script body must be empty');
+    const srcMatch = m[1].match(/\bsrc="([^"]+)"/i);
+    assert.ok(srcMatch, 'every <script> tag must have a src attribute');
+    assert.match(m[1], /\bdefer\b/i, 'every <script> tag should use defer');
+    return srcMatch[1];
+  });
+  assert.deepEqual(srcs, ['./domain.js', './sync.js', './app.js']);
+
+  // Strict CSP with script-src 'self' and no unsafe-inline/unsafe-eval for scripts
+  const cspMatch = html.match(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"\s*>/i);
+  assert.ok(cspMatch, 'index.html must include a Content-Security-Policy meta tag');
+  const csp = cspMatch[1];
+  assert.match(csp, /default-src\s+'self'/i);
+  const scriptSrcMatch = csp.match(/script-src\s+([^;]+)/i);
+  assert.ok(scriptSrcMatch, 'CSP must define script-src');
+  assert.equal(scriptSrcMatch[1].trim(), "'self'");
+  assert.match(csp, /object-src\s+'none'/i);
 });
