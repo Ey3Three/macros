@@ -6,7 +6,38 @@ import vm from 'node:vm';
 globalThis.window = globalThis;
 globalThis.document = { addEventListener() {}, getElementById() { return null; } };
 vm.runInThisContext(readFileSync(new URL('../public/sync.js', import.meta.url), 'utf8'));
-const { ensure, merge, dayChanged, tomb, touch } = globalThis.MacroSync;
+const { SyncError, ensure, merge, dayChanged, tomb, touch, canonical, sameData, gh, readGist, syncNow, changed, start } = globalThis.MacroSync;
+
+const {
+  collectLiveEntries,
+  shouldTrashEntry,
+  reconcileStaleLinks,
+  resolveFoodSpec,
+  diffFoodEdit,
+  diffWeightEdit,
+  detectTitleProp,
+} = await import('../scripts/notion-sync.mjs');
+
+// Load pure domain helpers directly from public/index.html's inline <script>
+const indexHtml = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+const scriptMatch = indexHtml.match(/<script>([\s\S]*?)<\/script>/);
+assert.ok(scriptMatch, 'public/index.html must contain an inline <script>');
+const origDoc = globalThis.document;
+delete globalThis.document;
+try {
+  vm.runInThisContext(scriptMatch[1], { filename: 'public/index.html' });
+} finally {
+  globalThis.document = origDoc;
+}
+const {
+  r2,
+  isCheckinDue,
+  checkinAdjustment,
+  coachLine,
+  validateBackup,
+  mergeFoodRecord,
+  canLogSimDelta,
+} = globalThis.MacroHelpers;
 
 const base = () => ensure({ days: {}, foods: {}, weights: {}, profile: { targets: {} } });
 const entry = (id, u, servings = 1) => ({ id, meal: 'lunch', name: 'Eggs', servings, per: { p: 12, c: 1, f: 10, kcal: 142 }, u });
@@ -48,4 +79,475 @@ test('Notion links from either copy are kept', () => {
   const m = merge(a, b);
   assert.equal(m.meta.notion.entries.x, 'p1');
   assert.equal(m.meta.notion.foods.eggs, 'p2');
+});
+
+test('readGist throws SyncError on corrupt JSON or failed truncated raw_url fetch (no remote wipe)', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    // 1. Corrupt JSON in gist file
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ files: { 'macros.json': { truncated: false, content: '{not-valid-json' } } }),
+    });
+    await assert.rejects(() => readGist('tok', 'gid1'), (err) => err instanceof SyncError);
+
+    // 2. Non-object JSON in gist file
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ files: { 'macros.json': { truncated: false, content: '[]' } } }),
+    });
+    await assert.rejects(() => readGist('tok', 'gid1'), (err) => err instanceof SyncError);
+
+    // 3. Truncated gist file whose raw_url returns HTTP 500
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/gists/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ files: { 'macros.json': { truncated: true, raw_url: 'https://gist.githubusercontent.com/raw/macros.json' } } }),
+        };
+      }
+      return { ok: false, status: 500, text: async () => 'Server Error' };
+    };
+    await assert.rejects(() => readGist('tok', 'gid1'), (err) => err instanceof SyncError && err.status === 500);
+
+    // 4. Truncated gist file whose raw_url succeeds
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/gists/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ files: { 'macros.json': { truncated: true, raw_url: 'https://gist.githubusercontent.com/raw/macros.json' } } }),
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ days: {}, foods: {}, weights: {} }) };
+    };
+    const okData = await readGist('tok', 'gid1');
+    assert.deepEqual(okData, { days: {}, foods: {}, weights: {} });
+
+    // 5. 404 on GET returns null, but 404 on PATCH throws SyncError
+    globalThis.fetch = async () => ({ ok: false, status: 404, json: async () => ({}) });
+    assert.equal(await readGist('tok', 'missing'), null);
+    await assert.rejects(() => gh('tok', '/gists/missing', { method: 'PATCH', body: '{}' }), (err) => err instanceof SyncError && err.status === 404);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('undo after delete with fresh uid survives merge cleanly across devices', () => {
+  const a = base();
+  const orig = entry('e1', '2026-12-09T12:00:00.000Z');
+  const before = { date: '2026-12-09', entries: [orig], done: {} };
+  a.days['2026-12-09'] = JSON.parse(JSON.stringify(before));
+
+  // Device B deletes e1
+  const b = JSON.parse(JSON.stringify(a));
+  const afterDel = { date: '2026-12-09', entries: [], done: {} };
+  dayChanged(b, '2026-12-09', before, afterDel);
+  b.days['2026-12-09'] = afterDel;
+
+  // Device B clicks Undo -> restored with fresh id e2
+  const restored = { ...orig, id: 'e2', u: '2026-12-09T12:05:00.000Z' };
+  const afterUndo = { date: '2026-12-09', entries: [restored], done: {} };
+  dayChanged(b, '2026-12-09', afterDel, afterUndo);
+  b.days['2026-12-09'] = afterUndo;
+
+  // Merging A (still had e1) and B (deleted e1, added e2) keeps only e2
+  const ab = merge(a, b);
+  const ba = merge(b, a);
+  assert.deepEqual(ab.days['2026-12-09'].entries.map((e) => e.id), ['e2']);
+  assert.deepEqual(ba.days['2026-12-09'].entries.map((e) => e.id), ['e2']);
+  assert.ok(ab.meta.deleted.entries.e1);
+  assert.equal(ab.meta.deleted.entries.e2, undefined);
+});
+
+test('re-added entry with strictly newer timestamp than tombstone survives merge', () => {
+  const a = base();
+  a.meta.deleted.entries.e1 = '2026-12-09T12:00:00.000Z';
+  const b = base();
+  b.days['2026-12-09'] = { date: '2026-12-09', entries: [entry('e1', '2026-12-09T12:01:00.000Z')], done: {} };
+  assert.deepEqual(merge(a, b).days['2026-12-09'].entries.map((e) => e.id), ['e1']);
+  assert.deepEqual(merge(b, a).days['2026-12-09'].entries.map((e) => e.id), ['e1']);
+});
+
+test('merge prefers meta.notion from the side with newer notionSyncedAt while keeping non-conflicting links', () => {
+  const a = base();
+  a.meta.notionSyncedAt = '2026-12-09T10:00:00.000Z';
+  a.meta.notion.entries.x = 'old-page';
+  a.meta.notion.entrySv.x = 1;
+  a.meta.notion.foods.oats = 'food-a';
+
+  const b = base();
+  b.meta.notionSyncedAt = '2026-12-09T12:00:00.000Z';
+  b.meta.notion.entries.x = 'new-page';
+  b.meta.notion.entrySv.x = 2;
+  b.meta.notion.weights['2026-12-09'] = 'weight-b';
+
+  const ab = merge(a, b);
+  const ba = merge(b, a);
+  for (const m of [ab, ba]) {
+    assert.equal(m.meta.notionSyncedAt, '2026-12-09T12:00:00.000Z');
+    assert.equal(m.meta.notion.entries.x, 'new-page');
+    assert.equal(m.meta.notion.entrySv.x, 2);
+    assert.equal(m.meta.notion.foods.oats, 'food-a');
+    assert.equal(m.meta.notion.weights['2026-12-09'], 'weight-b');
+  }
+});
+
+test('merge preserves independent per-meal done flags and respects newer uncheck', () => {
+  const d = '2026-12-09';
+  const a = base();
+  a.days[d] = { date: d, entries: [], done: { breakfast: true } };
+  a.meta.stamp.done[`${d}:breakfast`] = '2026-12-09T08:00:00.000Z';
+  a.meta.stamp.days[d] = '2026-12-09T08:00:00.000Z';
+
+  const b = base();
+  b.days[d] = { date: d, entries: [], done: { dinner: true } };
+  b.meta.stamp.done[`${d}:dinner`] = '2026-12-09T19:00:00.000Z';
+  b.meta.stamp.days[d] = '2026-12-09T19:00:00.000Z';
+
+  const ab = merge(a, b);
+  assert.deepEqual(ab.days[d].done, { breakfast: true, dinner: true });
+
+  // Now device B unchecks breakfast later
+  const bUncheck = JSON.parse(JSON.stringify(ab));
+  bUncheck.days[d].done.breakfast = false;
+  bUncheck.meta.stamp.done[`${d}:breakfast`] = '2026-12-09T20:00:00.000Z';
+  const finalM = merge(a, bUncheck);
+  assert.deepEqual(finalM.days[d].done, { dinner: true });
+});
+
+test('notion-sync trash safety: live entries newer than tombstone are never trashed, deleted entries are trashed', () => {
+  const days = {
+    '2026-12-09': {
+      date: '2026-12-09',
+      entries: [
+        entry('live-newer', '2026-12-09T13:00:00.000Z'),
+        entry('stale-live', '2026-12-09T11:00:00.000Z'),
+        entry('restored-new-id', '2026-12-09T13:05:00.000Z'),
+      ],
+      done: {},
+    },
+  };
+  const deleted = {
+    'live-newer': '2026-12-09T12:00:00.000Z',
+    'stale-live': '2026-12-09T12:00:00.000Z',
+    'gone-id': '2026-12-09T12:00:00.000Z',
+  };
+  const live = collectLiveEntries(days);
+
+  assert.equal(shouldTrashEntry('live-newer', live, deleted), false);
+  assert.equal(shouldTrashEntry('restored-new-id', live, deleted), false);
+  assert.equal(shouldTrashEntry('gone-id', live, deleted), true);
+  assert.equal(shouldTrashEntry('stale-live', live, deleted), true);
+});
+
+test('notion-sync reconcileStaleLinks prunes manually trashed Notion page IDs', () => {
+  const entries = { e1: 'aaa111', e2: 'bbb-222', e3: 'ccc333' };
+  const entrySv = { e1: 1, e2: 2, e3: 1.5 };
+  const active = new Set(['aaa111', 'bbb222']);
+  const pruned = reconcileStaleLinks(entries, active, entrySv);
+  assert.equal(pruned, 1);
+  assert.deepEqual(entries, { e1: 'aaa111', e2: 'bbb-222' });
+  assert.deepEqual(entrySv, { e1: 1, e2: 2 });
+});
+
+test('notion-sync resolveFoodSpec disambiguates differing Quick Add / Simulated Add macros', () => {
+  const known = new Map([['quick-add', { p: 30, c: 20, f: 5 }]]);
+
+  // Normal food keeps its normal slug
+  assert.deepEqual(resolveFoodSpec('Chicken breast', { p: 52, c: 0, f: 6 }, false, known), {
+    id: 'chicken-breast',
+    name: 'Chicken breast',
+  });
+
+  // Matching Quick Add reuses existing slug
+  assert.deepEqual(resolveFoodSpec('Quick add', { p: 30, c: 20, f: 5 }, true, known), {
+    id: 'quick-add',
+    name: 'Quick add',
+  });
+
+  // Differing Quick Add gets macro-qualified slug & name
+  const diffQuick = resolveFoodSpec('Quick add', { p: 0, c: 50, f: 10 }, true, known);
+  assert.equal(diffQuick.id, 'quick-add-0p-50c-10f');
+  assert.equal(diffQuick.name, 'Quick add (0P/50C/10F)');
+
+  // Differing Simulated Adds never collide
+  const sim1 = resolveFoodSpec('Simulated add', { p: 25, c: 0, f: 0 }, true, known);
+  const sim2 = resolveFoodSpec('Simulated add', { p: 0, c: 40, f: 5 }, true, known);
+  assert.notEqual(sim1.id, sim2.id);
+});
+
+test('canonical equality ignores object key ordering and prevents redundant Gist PATCH writes', async () => {
+  const a = ensure({
+    profile: { targets: { kcal: 2600, p: 215, f: 80, c: 255 } },
+    weights: { '2026-12-09': { lb: 218.5 } },
+    foods: { oats: { name: 'Oats', per: { p: 10, c: 54, f: 6, kcal: 310 } } },
+    days: { '2026-12-09': { date: '2026-12-09', entries: [entry('e1', '2026-12-09T12:00:00Z')], done: { lunch: true } } },
+  });
+  const b = {
+    meta: {
+      notionSyncedAt: undefined,
+      notion: { entrySv: {}, entries: {}, weights: {}, foods: {} },
+      deleted: { weights: {}, foods: {}, entries: {} },
+      stamp: { done: {}, weights: {}, foods: {}, days: {} },
+    },
+    days: { '2026-12-09': { done: { lunch: true }, entries: [{ u: '2026-12-09T12:00:00Z', per: { kcal: 142, f: 10, c: 1, p: 12 }, servings: 1, name: 'Eggs', meal: 'lunch', id: 'e1' }], date: '2026-12-09' } },
+    foods: { oats: { per: { kcal: 310, f: 6, c: 54, p: 10 }, name: 'Oats' } },
+    weights: { '2026-12-09': { lb: 218.5 } },
+    profile: { targets: { c: 255, f: 80, p: 215, kcal: 2600 } },
+  };
+  assert.notEqual(JSON.stringify(a), JSON.stringify(b));
+  assert.equal(canonical(a), canonical(b));
+  assert.equal(sameData(a, b), true);
+
+  const origFetch = globalThis.fetch;
+  const origLS = globalThis.localStorage;
+  const store = new Map([['macros.sync.v1', JSON.stringify({ token: 'tok', gistId: 'gid1' })]]);
+  const calls = [];
+  let applied = false;
+  try {
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+    };
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({ url: String(url), method: init.method || 'GET' });
+      if ((init.method || 'GET') === 'GET') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'gid1', files: { 'macros.json': { truncated: false, content: JSON.stringify(b) } } }),
+        };
+      }
+      throw new Error('Unexpected write method: ' + init.method);
+    };
+    start({ data: () => a, apply: () => { applied = true; } }, { immediate: false });
+    await syncNow();
+    assert.deepEqual(calls.map((c) => c.method), ['GET']);
+    assert.equal(applied, false);
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.localStorage = origLS;
+  }
+});
+
+test('syncNow preserves local edits made while writeGist PATCH is in flight', async () => {
+  const origFetch = globalThis.fetch;
+  const origLS = globalThis.localStorage;
+  const lsMap = new Map([['macros.sync.v1', JSON.stringify({ token: 'tok', gistId: 'gid2' })]]);
+
+  let localData = base();
+  localData.days['2026-12-09'] = {
+    date: '2026-12-09',
+    entries: [entry('local-1', '2026-12-09T10:00:00.000Z')],
+    done: {},
+  };
+  const remoteData = base();
+  remoteData.days['2026-12-09'] = {
+    date: '2026-12-09',
+    entries: [entry('remote-1', '2026-12-09T11:00:00.000Z')],
+    done: {},
+  };
+
+  let releasePatch;
+  let patchStarted;
+  const patchStartedPromise = new Promise((r) => { patchStarted = r; });
+
+  try {
+    globalThis.localStorage = {
+      getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+      setItem: (k, v) => { lsMap.set(k, String(v)); },
+    };
+    globalThis.fetch = async (url, init = {}) => {
+      const method = (init.method || 'GET').toUpperCase();
+      if (method === 'GET') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'gid2', files: { 'macros.json': { truncated: false, content: JSON.stringify(remoteData) } } }),
+        };
+      }
+      if (method === 'PATCH') {
+        patchStarted();
+        await new Promise((r) => { releasePatch = r; });
+        return { ok: true, status: 200, json: async () => ({ id: 'gid2' }) };
+      }
+      throw new Error('Unexpected method ' + method);
+    };
+
+    start({
+      data: () => localData,
+      apply: (next) => { localData = next; },
+    }, { immediate: false });
+
+    const syncPromise = syncNow();
+    await patchStartedPromise;
+
+    // Simulate a user logging another entry while writeGist PATCH is still awaiting!
+    const before = JSON.parse(JSON.stringify(localData.days['2026-12-09']));
+    const after = {
+      ...before,
+      entries: [...before.entries, entry('inflight-2', '2026-12-09T12:00:00.000Z')],
+    };
+    dayChanged(localData, '2026-12-09', before, after);
+    localData.days['2026-12-09'] = after;
+    changed();
+
+    releasePatch();
+    await syncPromise;
+
+    const finalIds = localData.days['2026-12-09'].entries.map((e) => e.id).sort();
+    assert.deepEqual(finalIds, ['inflight-2', 'local-1', 'remote-1']);
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.localStorage = origLS;
+  }
+});
+
+test('domain helpers: isCheckinDue requires both weight trend AND >=5 logged days plus 7-day spacing', () => {
+  assert.equal(isCheckinDue([], '2026-12-10', true, 5), true);
+  assert.equal(isCheckinDue([], '2026-12-10', false, 6), false);
+  assert.equal(isCheckinDue([], '2026-12-10', true, 4), false);
+  assert.equal(isCheckinDue([{ date: '2026-12-05' }], '2026-12-10', true, 7), false);
+  assert.equal(isCheckinDue([{ date: '2026-12-03' }], '2026-12-10', true, 5), true);
+});
+
+test('domain helpers: checkinAdjustment enforces 1500 kcal and 50 g carb floors', () => {
+  assert.deepEqual(checkinAdjustment({ kcal: 2600, c: 255 }, -125), { kcal: 2475, c: 224, delta: -125 });
+  assert.deepEqual(checkinAdjustment({ kcal: 2600, c: 255 }, 0), { kcal: 2600, c: 255, delta: 0 });
+  // Calorie floor at 1500
+  assert.deepEqual(checkinAdjustment({ kcal: 1550, c: 120 }, -125), { kcal: 1500, c: 108, delta: -50 });
+  assert.deepEqual(checkinAdjustment({ kcal: 1500, c: 120 }, -125), { kcal: 1500, c: 120, delta: 0 });
+  // Carb floor at 50g keeps effDelta consistent with carb reduction
+  assert.deepEqual(checkinAdjustment({ kcal: 2200, c: 60 }, -125), { kcal: 2160, c: 50, delta: -40 });
+  assert.deepEqual(checkinAdjustment({ kcal: 2200, c: 50 }, -125), { kcal: 2200, c: 50, delta: 0 });
+});
+
+test('domain helpers: coachLine handles zero intake, slightly over, far over, and remaining', () => {
+  const target = { kcal: 2600, p: 215 };
+  assert.match(coachLine({ kcal: 0, p: 0 }, target), /215 g protein/);
+  assert.match(coachLine({ kcal: 2800, p: 220 }, target), /Above daily kcal target/);
+  assert.match(coachLine({ kcal: 2680, p: 220 }, target), /Protein target met and 80 kcal over/);
+  assert.match(coachLine({ kcal: 2680, p: 180 }, target), /80 kcal over target with 35 g protein still needed/);
+  assert.match(coachLine({ kcal: 2300, p: 150 }, target), /300 kcal left with 65 g protein still needed/);
+  assert.match(coachLine({ kcal: 2000, p: 220 }, target), /Protein target met for the day/);
+  assert.match(coachLine({ kcal: 1500, p: 120 }, target), /95 g protein and 1,100 kcal remaining/);
+});
+
+test('domain helpers: r2 quarter stepping avoids floating point drift', () => {
+  assert.equal(r2(0.25 + 0.25), 0.5);
+  assert.equal(r2(1.25 - 0.25), 1);
+  assert.equal(r2(0.1 + 0.2), 0.3);
+  assert.equal(r2(0.75 + 0.25), 1);
+  assert.equal(r2(1.3333), 1.33);
+});
+
+test('domain helpers: validateBackup rejects arrays, primitives, and malformed sections', () => {
+  assert.throws(() => validateBackup(null), /JSON object/);
+  assert.throws(() => validateBackup([]), /JSON object/);
+  assert.throws(() => validateBackup('hello'), /JSON object/);
+  assert.throws(() => validateBackup(42), /JSON object/);
+  assert.throws(() => validateBackup({ unrelated: true }), /missing expected/);
+  assert.throws(() => validateBackup({ days: [] }), /Invalid "days"/);
+  assert.throws(() => validateBackup({ days: { '2026-12-09': { entries: 'bad' } } }), /Invalid day record/);
+  assert.throws(() => validateBackup({ profile: { targets: [] } }), /Invalid profile\.targets/);
+  assert.throws(() => validateBackup({ profile: { checkins: {} } }), /Invalid profile\.checkins/);
+  assert.doesNotThrow(() => validateBackup({ days: { '2026-12-09': { entries: [] } }, foods: {}, weights: {}, profile: { targets: {}, checkins: [] } }));
+});
+
+test('domain helpers: mergeFoodRecord preserves master macros on meal log and updates only on explicit overwrite', () => {
+  const existing = { name: 'Chicken breast', per: { kcal: 262, p: 52, c: 0, f: 6 }, uses: 4, notion: true };
+  const afterLog = mergeFoodRecord(existing, 'Chicken breast', { kcal: 400, p: 70, c: 10, f: 10 }, 1, '2026-12-10', false);
+  assert.deepEqual(afterLog.per, existing.per);
+  assert.equal(afterLog.uses, 5);
+  assert.equal(afterLog.notion, true);
+  assert.equal(afterLog.lastUsed, '2026-12-10');
+
+  const afterEdit = mergeFoodRecord(existing, 'Chicken breast', { kcal: 300, p: 60, c: 0, f: 6.7 }, 0, '2026-12-10', true);
+  assert.deepEqual(afterEdit.per, { kcal: 300, p: 60, c: 0, f: 6.7 });
+  assert.equal(afterEdit.uses, 4);
+  assert.equal(afterEdit.notion, true);
+
+  const created = mergeFoodRecord(undefined, 'New food', { kcal: 150, p: 20, c: 10, f: 3 }, 1, '2026-12-10', false);
+  assert.equal(created.name, 'New food');
+  assert.equal(created.uses, 1);
+  assert.deepEqual(created.per, { kcal: 150, p: 20, c: 10, f: 3 });
+});
+
+test('domain helpers: canLogSimDelta guards against zero, net-negative, or mixed-sign simulator deltas', () => {
+  assert.equal(canLogSimDelta({ p: 0, c: 0, f: 0 }), false);
+  assert.equal(canLogSimDelta({ p: -10, c: 0, f: 0 }), false);
+  assert.equal(canLogSimDelta({ p: 5, c: -50, f: 0 }), false);
+  assert.equal(canLogSimDelta({ p: 50, c: -10, f: 0 }), false);
+  assert.equal(canLogSimDelta({ p: 25, c: 0, f: 0 }), true);
+  assert.equal(canLogSimDelta({ p: 0, c: 30, f: 5 }), true);
+});
+
+test('notion-sync diffFoodEdit and diffWeightEdit propagate newer edits and skip identical values', () => {
+  const syncedAt = '2026-12-10T10:00:00.000Z';
+
+  // Identical macros -> no edit even if local stamp is newer (e.g., uses bump)
+  assert.equal(
+    diffFoodEdit(
+      { per: { p: 52, c: 0, f: 6 } },
+      '2026-12-10T12:00:00.000Z',
+      { per: { p: 52, c: 0, f: 6 }, lastEdited: '2026-12-09T10:00:00.000Z' },
+      syncedAt,
+    ),
+    null,
+  );
+
+  // Local macro edit newer than notionSyncedAt -> propagate to Notion
+  assert.deepEqual(
+    diffFoodEdit(
+      { per: { p: 55, c: 2, f: 5 } },
+      '2026-12-10T12:00:00.000Z',
+      { per: { p: 52, c: 0, f: 6 }, lastEdited: '2026-12-09T10:00:00.000Z' },
+      syncedAt,
+    ),
+    { direction: 'toNotion', per: { p: 55, c: 2, f: 5 } },
+  );
+
+  // Notion macro edit newer than both local and syncedAt -> propagate to local
+  assert.deepEqual(
+    diffFoodEdit(
+      { per: { p: 52, c: 0, f: 6 } },
+      '2026-12-09T10:00:00.000Z',
+      { per: { p: 48, c: 1, f: 4, kcal: 232 }, lastEdited: '2026-12-10T11:00:00.000Z' },
+      syncedAt,
+    ),
+    { direction: 'toLocal', per: { p: 48, c: 1, f: 4, kcal: 232 } },
+  );
+
+  // Unedited starter food (no local stamp) does not overwrite Notion
+  assert.deepEqual(
+    diffFoodEdit(
+      { per: { p: 52, c: 0, f: 6 } },
+      undefined,
+      { per: { p: 50, c: 0, f: 5, kcal: 245 }, lastEdited: '2026-12-08T10:00:00.000Z' },
+      syncedAt,
+    ),
+    { direction: 'toLocal', per: { p: 50, c: 0, f: 5, kcal: 245 } },
+  );
+
+  // Weigh-in edit propagation
+  assert.equal(diffWeightEdit({ lb: 218.4 }, '2026-12-10T12:00:00.000Z', { lb: 218.4, lastEdited: '2026-12-09T10:00:00.000Z' }, syncedAt), null);
+  assert.deepEqual(
+    diffWeightEdit({ lb: 217.6 }, '2026-12-10T12:00:00.000Z', { lb: 218.4, lastEdited: '2026-12-09T10:00:00.000Z' }, syncedAt),
+    { direction: 'toNotion', lb: 217.6 },
+  );
+  assert.deepEqual(
+    diffWeightEdit({ lb: 218.4 }, '2026-12-09T10:00:00.000Z', { lb: 216.9, lastEdited: '2026-12-10T11:30:00.000Z' }, syncedAt),
+    { direction: 'toLocal', lb: 216.9 },
+  );
+});
+
+test('notion-sync detectTitleProp discovers Daily Food Log title property dynamically', () => {
+  assert.equal(detectTitleProp([]), '');
+  assert.equal(detectTitleProp([{ properties: { Date: { type: 'date' }, Meal: { type: 'title' } } }]), 'Meal');
+  assert.equal(detectTitleProp([{ properties: { '': { type: 'title' }, Servings: { type: 'number' } } }]), '');
+  assert.equal(detectTitleProp([{ properties: { Date: { type: 'date' } } }], 'Title'), 'Title');
 });

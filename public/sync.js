@@ -10,11 +10,36 @@
   const now = () => new Date().toISOString();
   const later = (a, b) => (a || '') > (b || '');
 
+  function canonical(val) {
+    if (val === null || typeof val !== 'object') return JSON.stringify(val);
+    if (Array.isArray(val)) {
+      return '[' + val.map((v) => (v === undefined || typeof v === 'function' || typeof v === 'symbol' ? 'null' : canonical(v))).join(',') + ']';
+    }
+    const keys = Object.keys(val).sort();
+    const parts = [];
+    for (const k of keys) {
+      const v = val[k];
+      if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+      parts.push(JSON.stringify(k) + ':' + canonical(v));
+    }
+    return '{' + parts.join(',') + '}';
+  }
+
+  const sameData = (a, b) => canonical(a) === canonical(b);
+
+  class SyncError extends Error {
+    constructor(message, status) {
+      super(message);
+      this.name = 'SyncError';
+      this.status = status;
+    }
+  }
+
   function ensure(data) {
     data.meta = data.meta || {};
     const m = data.meta;
     m.stamp = m.stamp || {};
-    ['days', 'foods', 'weights'].forEach((k) => { m.stamp[k] = m.stamp[k] || {}; });
+    ['days', 'foods', 'weights', 'done'].forEach((k) => { m.stamp[k] = m.stamp[k] || {}; });
     m.deleted = m.deleted || {};
     ['entries', 'foods', 'weights'].forEach((k) => { m.deleted[k] = m.deleted[k] || {}; });
     m.notion = m.notion || {};
@@ -49,6 +74,11 @@
     });
     const keep = new Set((after.entries || []).map((e) => e.id));
     (before.entries || []).forEach((e) => { if (!keep.has(e.id)) data.meta.deleted.entries[e.id] = t; });
+    const bDone = before.done || {};
+    const aDone = after.done || {};
+    new Set([...Object.keys(bDone), ...Object.keys(aDone)]).forEach((m) => {
+      if (!!bDone[m] !== !!aDone[m]) data.meta.stamp.done[date + ':' + m] = t;
+    });
     data.meta.stamp.days[date] = t;
   }
 
@@ -70,6 +100,7 @@
       days: mergeMax(a.meta.stamp.days, b.meta.stamp.days),
       foods: mergeMax(a.meta.stamp.foods, b.meta.stamp.foods),
       weights: mergeMax(a.meta.stamp.weights, b.meta.stamp.weights),
+      done: mergeMax(a.meta.stamp.done, b.meta.stamp.done),
       profile: later(b.meta.stamp.profile, a.meta.stamp.profile) ? b.meta.stamp.profile : a.meta.stamp.profile,
     };
     const keyed = (coll) => {
@@ -93,29 +124,61 @@
         const have = byId.get(e.id);
         if (!have || later(e.u, have.u)) byId.set(e.id, e);
       });
-      const newer = later(b.meta.stamp.days[d], a.meta.stamp.days[d]) ? db : da;
-      days[d] = { date: d, entries: [...byId.values()], done: newer.done || {} };
+      const done = {};
+      const daDone = da.done || {};
+      const dbDone = db.done || {};
+      new Set([...Object.keys(daDone), ...Object.keys(dbDone)]).forEach((m) => {
+        const dk = d + ':' + m;
+        const sa = a.meta.stamp.done[dk];
+        const sb = b.meta.stamp.done[dk];
+        let val;
+        if (sa || sb) {
+          val = later(sb, sa) ? !!dbDone[m] : !!daDone[m];
+        } else {
+          const hasA = m in daDone;
+          const hasB = m in dbDone;
+          if (hasA && !hasB) val = !!daDone[m];
+          else if (hasB && !hasA) val = !!dbDone[m];
+          else val = later(b.meta.stamp.days[d], a.meta.stamp.days[d]) ? !!dbDone[m] : !!daDone[m];
+        }
+        if (val) done[m] = true;
+      });
+      days[d] = { date: d, entries: [...byId.values()], done };
     });
+    const bNewerNotion = later(b.meta.notionSyncedAt, a.meta.notionSyncedAt);
     const notion = {};
-    ['foods', 'weights', 'entries', 'entrySv'].forEach((k) => { notion[k] = { ...b.meta.notion[k], ...a.meta.notion[k] }; });
+    ['foods', 'weights', 'entries', 'entrySv'].forEach((k) => {
+      notion[k] = bNewerNotion
+        ? { ...a.meta.notion[k], ...b.meta.notion[k] }
+        : { ...b.meta.notion[k], ...a.meta.notion[k] };
+    });
     return {
       days,
       foods: keyed('foods'),
       weights: keyed('weights'),
       profile: later(b.meta.stamp.profile, a.meta.stamp.profile) ? b.profile : a.profile || b.profile,
-      meta: { stamp, deleted, notion, notionSyncedAt: later(b.meta.notionSyncedAt, a.meta.notionSyncedAt) ? b.meta.notionSyncedAt : a.meta.notionSyncedAt },
+      meta: { stamp, deleted, notion, notionSyncedAt: bNewerNotion ? b.meta.notionSyncedAt : a.meta.notionSyncedAt },
     };
   }
 
   // ---------- GitHub gist ----------
+  function fetchOpts(init = {}) {
+    const opts = { cache: 'no-store', ...init };
+    if (!opts.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      opts.signal = AbortSignal.timeout(15000);
+    }
+    return opts;
+  }
+
   async function gh(token, path, init = {}) {
-    const res = await fetch(API + path, {
+    const method = (init.method || 'GET').toUpperCase();
+    const res = await fetch(API + path, fetchOpts({
       ...init,
       headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'X-GitHub-Api-Version': '2022-11-28', ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
-    });
-    if (res.status === 401) throw new Error('GitHub rejected the token.');
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error('GitHub returned ' + res.status + '.');
+    }));
+    if (res.status === 401) throw new SyncError('GitHub rejected the token.', 401);
+    if (res.status === 404 && method === 'GET') return null;
+    if (!res.ok) throw new SyncError('GitHub returned ' + res.status + '.', res.status);
     return res.json();
   }
   async function findGist(token) {
@@ -129,10 +192,27 @@
   }
   async function readGist(token, id) {
     const g = await gh(token, '/gists/' + id);
-    const f = g && g.files && g.files[GIST_FILE];
+    if (!g) return null;
+    const f = g.files && g.files[GIST_FILE];
     if (!f) return null;
-    const text = f.truncated ? await (await fetch(f.raw_url)).text() : f.content;
-    try { return JSON.parse(text); } catch { return null; }
+    let text;
+    if (f.truncated) {
+      const rawRes = await fetch(f.raw_url, fetchOpts());
+      if (!rawRes.ok) throw new SyncError('Failed to fetch full gist file (' + rawRes.status + ').', rawRes.status);
+      text = await rawRes.text();
+    } else {
+      text = f.content;
+    }
+    try {
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new SyncError('Remote gist file is not a valid JSON object.');
+      }
+      return parsed;
+    } catch (err) {
+      if (err instanceof SyncError) throw err;
+      throw new SyncError('Remote gist file contains invalid JSON.');
+    }
   }
   async function writeGist(token, id, data) {
     const files = { [GIST_FILE]: { content: JSON.stringify(data) } };
@@ -175,6 +255,8 @@
   let busy = false;
   let timer = null;
   let last = 0;
+  let rev = 0;
+  let pendingSync = false;
 
   function chip(text, ok) {
     const el = document.getElementById('storeChip');
@@ -184,33 +266,58 @@
   }
 
   async function syncNow() {
+    clearTimeout(timer);
+    timer = null;
     const s = settings();
     if (!app) return;
     if (!s.token) { chip('This device only', false); return; }
-    if (busy) { schedule(); return; }
+    if (busy) { pendingSync = true; return; }
     busy = true;
+    pendingSync = false;
     chip('Syncing…', false);
     try {
       let id = s.gistId;
       let remote = id ? await readGist(s.token, id) : null;
       if (!remote) { id = await findGist(s.token); remote = id ? await readGist(s.token, id) : null; }
+      const snapRev = rev;
       const local = ensure(JSON.parse(JSON.stringify(app.data())));
       const merged = remote ? merge(local, remote) : local;
-      if (!remote || JSON.stringify(merged) !== JSON.stringify(remote)) id = await writeGist(s.token, id, merged);
+      if (!remote || !sameData(merged, remote)) id = await writeGist(s.token, id, merged);
       saveSettings({ ...settings(), gistId: id, lastSync: now() });
-      if (JSON.stringify(merged) !== JSON.stringify(local)) app.apply(merged);
+      if (rev !== snapRev) {
+        const latestLocal = ensure(JSON.parse(JSON.stringify(app.data())));
+        const remerged = merge(latestLocal, merged);
+        if (!sameData(remerged, latestLocal)) app.apply(remerged);
+        pendingSync = true;
+      } else if (!sameData(merged, local)) {
+        app.apply(merged);
+      }
       last = Date.now();
       chip('Synced', true);
     } catch (err) {
-      chip('Saved here · sync later', false);
+      if (err && (err.status === 401 || err.status === 403)) {
+        chip('Token rejected · check Sync', false);
+      } else {
+        chip('Saved here · sync later', false);
+      }
     } finally {
       busy = false;
+      if (pendingSync) {
+        pendingSync = false;
+        schedule();
+      }
     }
   }
 
   function schedule() {
     clearTimeout(timer);
     timer = setTimeout(syncNow, 2000);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+  }
+
+  function changed() {
+    rev++;
+    schedule();
   }
 
   function renderSetup() {
@@ -224,7 +331,13 @@
       return;
     }
     slot.innerHTML = '<p class="small muted" style="margin:0 0 8px">Paste a GitHub token that has only the gist scope. It stays on this device.</p><div class="actions"><input type="password" id="tokIn" autocomplete="off" placeholder="GitHub token" style="width:220px" aria-label="GitHub token"><button class="btn sm" type="button" id="tokSave">Save</button><span id="tokFound"></span></div>';
-    const save = (t) => { if (!t) return; saveSettings({ token: t.trim() }); renderSetup(); syncNow(); };
+    const save = (t) => {
+      const trimmed = String(t || '').trim();
+      if (!trimmed) return;
+      saveSettings({ token: trimmed });
+      renderSetup();
+      syncNow();
+    };
     document.getElementById('tokSave').onclick = () => save(document.getElementById('tokIn').value);
     savedToken().then((t) => {
       if (!t) return;
@@ -235,17 +348,29 @@
     });
   }
 
+  let listenersBound = false;
+
   window.MacroSync = {
-    ensure, touch, tomb, dayChanged, merge,
-    changed: schedule,
-    start(hooks) {
+    SyncError, ensure, touch, tomb, dayChanged, merge, canonical, sameData, gh, readGist,
+    syncNow,
+    changed,
+    start(hooks, opts = {}) {
+      clearTimeout(timer);
+      timer = null;
       app = hooks;
       renderSetup();
-      syncNow();
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && Date.now() - last > 60000) syncNow();
-      });
-      window.addEventListener('online', syncNow);
+      if (opts.immediate !== false) syncNow();
+      if (!listenersBound) {
+        listenersBound = true;
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && Date.now() - last > 60000) syncNow();
+          });
+        }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('online', syncNow);
+        }
+      }
     },
   };
 
