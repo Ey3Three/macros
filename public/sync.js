@@ -10,6 +10,23 @@
   const now = () => new Date().toISOString();
   const later = (a, b) => (a || '') > (b || '');
 
+  function canonical(val) {
+    if (val === null || typeof val !== 'object') return JSON.stringify(val);
+    if (Array.isArray(val)) {
+      return '[' + val.map((v) => (v === undefined || typeof v === 'function' || typeof v === 'symbol' ? 'null' : canonical(v))).join(',') + ']';
+    }
+    const keys = Object.keys(val).sort();
+    const parts = [];
+    for (const k of keys) {
+      const v = val[k];
+      if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+      parts.push(JSON.stringify(k) + ':' + canonical(v));
+    }
+    return '{' + parts.join(',') + '}';
+  }
+
+  const sameData = (a, b) => canonical(a) === canonical(b);
+
   class SyncError extends Error {
     constructor(message, status) {
       super(message);
@@ -249,6 +266,8 @@
   }
 
   async function syncNow() {
+    clearTimeout(timer);
+    timer = null;
     const s = settings();
     if (!app) return;
     if (!s.token) { chip('This device only', false); return; }
@@ -263,14 +282,14 @@
       const snapRev = rev;
       const local = ensure(JSON.parse(JSON.stringify(app.data())));
       const merged = remote ? merge(local, remote) : local;
-      if (!remote || JSON.stringify(merged) !== JSON.stringify(remote)) id = await writeGist(s.token, id, merged);
+      if (!remote || !sameData(merged, remote)) id = await writeGist(s.token, id, merged);
       saveSettings({ ...settings(), gistId: id, lastSync: now() });
       if (rev !== snapRev) {
         const latestLocal = ensure(JSON.parse(JSON.stringify(app.data())));
         const remerged = merge(latestLocal, merged);
-        if (JSON.stringify(remerged) !== JSON.stringify(latestLocal)) app.apply(remerged);
+        if (!sameData(remerged, latestLocal)) app.apply(remerged);
         pendingSync = true;
-      } else if (JSON.stringify(merged) !== JSON.stringify(local)) {
+      } else if (!sameData(merged, local)) {
         app.apply(merged);
       }
       last = Date.now();
@@ -293,6 +312,7 @@
   function schedule() {
     clearTimeout(timer);
     timer = setTimeout(syncNow, 2000);
+    if (timer && typeof timer.unref === 'function') timer.unref();
   }
 
   function changed() {
@@ -328,17 +348,29 @@
     });
   }
 
+  let listenersBound = false;
+
   window.MacroSync = {
-    SyncError, ensure, touch, tomb, dayChanged, merge, gh, readGist,
+    SyncError, ensure, touch, tomb, dayChanged, merge, canonical, sameData, gh, readGist,
+    syncNow,
     changed,
-    start(hooks) {
+    start(hooks, opts = {}) {
+      clearTimeout(timer);
+      timer = null;
       app = hooks;
       renderSetup();
-      syncNow();
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && Date.now() - last > 60000) syncNow();
-      });
-      window.addEventListener('online', syncNow);
+      if (opts.immediate !== false) syncNow();
+      if (!listenersBound) {
+        listenersBound = true;
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && Date.now() - last > 60000) syncNow();
+          });
+        }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('online', syncNow);
+        }
+      }
     },
   };
 

@@ -8,7 +8,9 @@
   <meta name="theme-color" content="#0a0a0a">
   <link rel="apple-touch-icon" href="icon-192.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Macros">
+  <meta name="referrer" content="no-referrer">
   <script src="sync.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -266,15 +268,21 @@
       stroke-linejoin: round;
     }
 
-    .datenav input[type="date"] {
-      width: 36px;
-      height: 36px;
+    .datepick-wrap {
+      position: relative;
+      display: inline-flex;
+    }
+
+    .datepick-input {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      pointer-events: none;
+      margin: 0;
       padding: 0;
-      border: 1px solid var(--line-strong);
-      border-radius: 10px;
-      background: var(--surface);
-      color: transparent;
-      overflow: hidden;
+      border: 0;
     }
 
     .sync {
@@ -621,7 +629,8 @@
       transform-origin: 50px 50px;
     }
 
-    .donut-slice:hover {
+    .donut-slice:hover,
+    .donut-slice:focus-visible {
       opacity: 0.85;
     }
 
@@ -1064,9 +1073,12 @@
       border: 0;
       background: none;
       color: var(--muted);
-      width: 26px;
-      height: 26px;
+      width: 28px;
+      height: 28px;
+      padding: 0;
       border-radius: 6px;
+      display: inline-grid;
+      place-items: center;
     }
 
     .x:hover {
@@ -1366,16 +1378,50 @@
       }
     }
 
+    @media (pointer: coarse) {
+      .iconbtn {
+        width: 44px;
+        height: 44px;
+      }
+      .done {
+        width: 40px;
+        height: 40px;
+      }
+      .step button {
+        width: 40px;
+        height: 40px;
+        font-size: 16px;
+      }
+      .x {
+        width: 40px;
+        height: 40px;
+      }
+      .entry {
+        grid-template-columns: 32px minmax(0, 1fr) auto auto;
+        padding-block: 10px;
+      }
+      .entry input[type="checkbox"] {
+        width: 24px;
+        height: 24px;
+      }
+    }
+
     @media (max-width: 520px) {
       .brand .tag {
         display: none;
       }
       .entry {
-        grid-template-columns: 22px minmax(0, 1fr) auto;
+        grid-template-columns: 28px minmax(0, 1fr) auto;
       }
       .entry .step {
         grid-column: 2;
         justify-self: start;
+      }
+    }
+
+    @media (max-width: 520px) and (pointer: coarse) {
+      .entry {
+        grid-template-columns: 32px minmax(0, 1fr) auto;
       }
     }
   </style>
@@ -1404,7 +1450,12 @@
         <button class="iconbtn" id="nextDay" type="button" aria-label="Next day">
           <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6" /></svg>
         </button>
-        <input type="date" id="datePick" aria-label="Pick a date">
+        <span class="datepick-wrap">
+          <button class="iconbtn" id="datePickBtn" type="button" aria-label="Pick a date" title="Pick a date">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+          </button>
+          <input type="date" id="datePick" class="datepick-input" aria-label="Pick a date" tabindex="-1">
+        </span>
         <button class="btn ghost sm" id="goToday" type="button">Today</button>
       </div>
 
@@ -1423,10 +1474,10 @@
     </div>
 
     <nav class="tabs" role="tablist" aria-label="Sections">
-      <button class="tab" role="tab" id="tab-today" data-tab="today" aria-selected="true">Today</button>
-      <button class="tab" role="tab" id="tab-progress" data-tab="progress" aria-selected="false">Progress</button>
-      <button class="tab" role="tab" id="tab-targets" data-tab="targets" aria-selected="false">Targets</button>
-      <button class="tab" role="tab" id="tab-foods" data-tab="foods" aria-selected="false">Foods</button>
+      <button class="tab" role="tab" id="tab-today" data-tab="today" aria-controls="panel-today" aria-selected="true" tabindex="0">Today</button>
+      <button class="tab" role="tab" id="tab-progress" data-tab="progress" aria-controls="panel-progress" aria-selected="false" tabindex="-1">Progress</button>
+      <button class="tab" role="tab" id="tab-targets" data-tab="targets" aria-controls="panel-targets" aria-selected="false" tabindex="-1">Targets</button>
+      <button class="tab" role="tab" id="tab-foods" data-tab="foods" aria-controls="panel-foods" aria-selected="false" tabindex="-1">Foods</button>
     </nav>
 
     <!-- TODAY -->
@@ -1458,7 +1509,7 @@
             <div class="sub-panel">
               <div class="card-head" style="margin-bottom:2px">
                 <span class="eyebrow">Macro Calorie Split</span>
-                <span class="small muted" id="donutInspect">Click a slice to inspect</span>
+                <span class="small muted" id="donutInspect">Select a slice to inspect</span>
               </div>
               <div class="donut-wrap" id="donutSlot"></div>
             </div>
@@ -1809,6 +1860,95 @@
       const slug = s => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'food';
       const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
+      // ---------- Pure Domain Helpers ----------
+      function isCheckinDue(checkins, todayKey, hasWeightRate, loggedDays7) {
+        const last = checkins && checkins.length ? checkins[checkins.length - 1].date : null;
+        if (last && diffDays(last, todayKey) < 7) return false;
+        return !!hasWeightRate && loggedDays7 >= 5;
+      }
+
+      function checkinAdjustment(t, delta) {
+        if (!delta) return { kcal: t.kcal, c: t.c, delta: 0 };
+        let nextKcal = Math.max(1500, t.kcal + delta);
+        let effDelta = nextKcal - t.kcal;
+        let nextC = r0(t.c + effDelta / 4);
+        if (nextC < 50) {
+          nextC = 50;
+          effDelta = (nextC - t.c) * 4;
+          nextKcal = Math.max(1500, t.kcal + effDelta);
+          effDelta = nextKcal - t.kcal;
+        }
+        return { kcal: nextKcal, c: nextC, delta: effDelta };
+      }
+
+      function coachLine(tot, t) {
+        if (!tot.kcal) return `Anchor your day with ${fmt(t.p)} g protein (~1 g/lb) to build muscle while keeping calories controlled.`;
+        const pl = t.p - tot.p;
+        const kl = t.kcal - tot.kcal;
+        if (kl < -150) return 'Above daily kcal target. Stay consistent across the week—trends matter more than one day.';
+        if (kl < 0) return pl <= 0
+          ? `Protein target met and ${fmt(-kl)} kcal over daily target—well within normal daily variance.`
+          : `${fmt(-kl)} kcal over target with ${fmt(pl)} g protein still needed. Prioritize lean protein next time.`;
+        if (pl > 40 && kl < pl * 4 + 200) return `${fmt(kl)} kcal left with ${fmt(pl)} g protein still needed. Prioritize lean protein sources.`;
+        if (pl <= 0) return 'Protein target met for the day. Balance remaining calories with carbs and fat.';
+        return `${fmt(pl)} g protein and ${fmt(kl)} kcal remaining.`;
+      }
+
+      function validateBackup(parsed) {
+        if (!isPlainObj(parsed)) throw new Error('Backup must be a JSON object.');
+        const hasExpected = ['days', 'foods', 'weights', 'profile'].some(k => k in parsed);
+        if (!hasExpected) throw new Error('Backup is missing expected Macro Log fields (days, foods, weights, or profile).');
+        for (const k of ['days', 'foods', 'weights', 'profile', 'meta']) {
+          if (k in parsed && parsed[k] !== undefined && !isPlainObj(parsed[k])) {
+            throw new Error(`Invalid "${k}" section in backup.`);
+          }
+        }
+        if (parsed.days) {
+          for (const [d, v] of Object.entries(parsed.days)) {
+            if (!isPlainObj(v) || ('entries' in v && !Array.isArray(v.entries))) {
+              throw new Error(`Invalid day record "${d}" in backup.`);
+            }
+          }
+        }
+        if (parsed.profile) {
+          if ('targets' in parsed.profile && !isPlainObj(parsed.profile.targets)) throw new Error('Invalid profile.targets in backup.');
+          if ('checkins' in parsed.profile && !Array.isArray(parsed.profile.checkins)) throw new Error('Invalid profile.checkins in backup.');
+        }
+      }
+
+      function mergeFoodRecord(prev, name, per, bump = 0, dateKey = today(), overwrite = false) {
+        if (prev && !overwrite) {
+          return {
+            ...prev,
+            uses: (prev.uses || 0) + bump,
+            lastUsed: dateKey
+          };
+        }
+        return {
+          name,
+          per: { kcal: r1(per.kcal), p: r1(per.p), c: r1(per.c), f: r1(per.f) },
+          uses: ((prev && prev.uses) || 0) + bump,
+          lastUsed: dateKey,
+          ...(prev && prev.notion ? { notion: prev.notion } : {})
+        };
+      }
+
+      function canLogSimDelta(sim) {
+        if (!sim) return false;
+        const p = num(sim.p);
+        const c = num(sim.c);
+        const f = num(sim.f);
+        return p >= 0 && c >= 0 && f >= 0 && kcalOf(p, c, f) > 0;
+      }
+
+      if (typeof window !== 'undefined') {
+        window.MacroHelpers = {
+          r0, r1, r2, isPlainObj, fmt, kcalOf, slug, diffDays,
+          isCheckinDue, checkinAdjustment, coachLine, validateBackup, mergeFoodRecord, canLogSimDelta
+        };
+      }
+      if (typeof document === 'undefined') return;
+
       function showError(msg) {
         $('errText').textContent = msg;
         $('errBanner').hidden = false;
@@ -2048,10 +2188,8 @@
       }
 
       function checkinDue() {
-        const cis = prof().checkins || [];
-        const last = cis.length ? cis[cis.length - 1].date : null;
-        if (last && diffDays(last, today()) < 7) return false;
-        return !!weightRate(today(), 14) && intake(today(), 7).days >= 5;
+        const tDay = today();
+        return isCheckinDue(prof().checkins || [], tDay, !!weightRate(tDay, 14), intake(tDay, 7).days);
       }
 
       function analyze(strength) {
@@ -2098,20 +2236,6 @@
         return out;
       }
 
-      function checkinAdjustment(t, delta) {
-        if (!delta) return { kcal: t.kcal, c: t.c, delta: 0 };
-        let nextKcal = Math.max(1500, t.kcal + delta);
-        let effDelta = nextKcal - t.kcal;
-        let nextC = r0(t.c + effDelta / 4);
-        if (nextC < 50) {
-          nextC = 50;
-          effDelta = (nextC - t.c) * 4;
-          nextKcal = Math.max(1500, t.kcal + effDelta);
-          effDelta = nextKcal - t.kcal;
-        }
-        return { kcal: nextKcal, c: nextC, delta: effDelta };
-      }
-
       function recordCheckin(apply) {
         const a = analyze(S.strength);
         const p = structuredClone(prof());
@@ -2136,16 +2260,10 @@
       }
 
       // ---------- Food & Day Operations ----------
-      function rememberFood(name, per, bump = 0) {
+      function rememberFood(name, per, bump = 0, overwrite = false) {
         const id = slug(name);
         const prev = S.foods.get(id);
-        const food = {
-          name,
-          per: { kcal: r1(per.kcal), p: r1(per.p), c: r1(per.c), f: r1(per.f) },
-          uses: ((prev && prev.uses) || 0) + bump,
-          lastUsed: today(),
-          ...(prev && prev.notion ? { notion: prev.notion } : {})
-        };
+        const food = mergeFoodRecord(prev, name, per, bump, today(), overwrite);
         Store.put('foods', id, food);
         return id;
       }
@@ -2269,21 +2387,8 @@
         renderSimulator(actual, t);
       }
 
-      function coachLine(tot, t) {
-        if (!tot.kcal) return `Anchor your day with ${fmt(t.p)} g protein (~1 g/lb) to build muscle while keeping calories controlled.`;
-        const pl = t.p - tot.p;
-        const kl = t.kcal - tot.kcal;
-        if (kl < -150) return 'Above daily kcal target. Stay consistent across the week—trends matter more than one day.';
-        if (kl < 0) return pl <= 0
-          ? `Protein target met and ${fmt(-kl)} kcal over daily target—well within normal daily variance.`
-          : `${fmt(-kl)} kcal over target with ${fmt(pl)} g protein still needed. Prioritize lean protein next time.`;
-        if (pl > 40 && kl < pl * 4 + 200) return `${fmt(kl)} kcal left with ${fmt(pl)} g protein still needed. Prioritize lean protein sources.`;
-        if (pl <= 0) return 'Protein target met for the day. Balance remaining calories with carbs and fat.';
-        return `${fmt(pl)} g protein and ${fmt(kl)} kcal remaining.`;
-      }
-
       function renderDonut(m) {
-        $('donutInspect').textContent = 'Click a slice to inspect';
+        $('donutInspect').textContent = 'Select a slice to inspect';
         const pKcal = Math.max(0, m.p * 4);
         const cKcal = Math.max(0, m.c * 4);
         const fKcal = Math.max(0, m.f * 9);
@@ -2305,7 +2410,9 @@
         const circles = slices.map(s => {
           const len = (s.kcal / total) * circ;
           const info = `${s.name}: ${fmt(s.grams)} g (${r0((s.kcal / total) * 100)}%, ${fmt(s.kcal)} kcal)`;
-          const seg = `<circle class="donut-slice" data-slice="${esc(s.name)}" data-info="${esc(info)}" cx="50" cy="50" r="34" fill="none" stroke="${s.color}" stroke-width="14" stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 50 50)"/>`;
+          const seg = s.kcal > 0
+            ? `<circle class="donut-slice" tabindex="0" role="button" aria-label="${esc(info)}" data-slice="${esc(s.name)}" data-info="${esc(info)}" cx="50" cy="50" r="34" fill="none" stroke="${s.color}" stroke-width="14" stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 50 50)"/>`
+            : '';
           offset += len;
           return seg;
         }).join('');
@@ -2336,11 +2443,13 @@
         const projKcal = Math.max(0, actual.kcal + deltaKcal);
         const projLeft = t.kcal - projKcal;
         $('simSummary').innerHTML = `Delta: <b class="num">${fmtSigned(deltaKcal, 'kcal')}</b> · Projected total: <b class="num">${fmt(projKcal)} kcal</b> (${projLeft >= 0 ? `<span class="num">${fmt(projLeft)}</span> left` : `<span class="red-text num">${fmt(-projLeft)}</span> over`})`;
-        $('simLogBtn').disabled = !(S.sim.p > 0 || S.sim.c > 0 || S.sim.f > 0);
+        const canLog = canLogSimDelta(S.sim);
+        $('simLogBtn').disabled = !canLog;
+        $('simLogBtn').title = canLog ? '' : 'Set non-negative macro deltas above 0 kcal to log';
       }
 
       function renderMealPick() {
-        $('mealPick').innerHTML = MEALS.map(m => `<button type="button" class="mealpick" role="radio" aria-checked="${S.meal === m.id}" data-meal="${m.id}">${m.icon}${m.label}</button>`).join('');
+        $('mealPick').innerHTML = MEALS.map(m => `<button type="button" class="mealpick" role="radio" aria-checked="${S.meal === m.id}" tabindex="${S.meal === m.id ? 0 : -1}" data-meal="${m.id}">${m.icon}${m.label}</button>`).join('');
         $('addBtn').textContent = 'Add to ' + MEAL_LABEL[S.meal];
         $('freqLab').textContent = `Frequent foods · tap to add 1 serving to ${MEAL_LABEL[S.meal]}`;
       }
@@ -2815,7 +2924,7 @@
         $('addPreview').textContent = per.kcal ? `Adds ${fmt(per.kcal * s)} kcal · ${fmt(per.p * s)}P ${fmt(per.c * s)}C ${fmt(per.f * s)}F` : '';
       }
 
-      function fillFood(f) {
+      function fillFood(f, keepOpen = false) {
         $('fName').value = f.name;
         $('fP').value = r1(f.per.p);
         $('fC').value = r1(f.per.c);
@@ -2823,7 +2932,7 @@
         const calcK = kcalOf(f.per.p, f.per.c, f.per.f);
         kcalTouched = Math.abs(calcK - f.per.kcal) > 5;
         $('fK').value = kcalTouched ? r0(f.per.kcal) : '';
-        closeSugg();
+        if (!keepOpen) closeSugg();
         updatePreview();
       }
 
@@ -2838,12 +2947,20 @@
         box.innerHTML = suggList.map((f, i) => `<div role="option" id="sg${i}" data-i="${i}" aria-selected="${i === suggIdx}"><span>${esc(f.name)}</span><span class="m num">${fmt(f.per.kcal)} kcal · ${r0(f.per.p)}P ${r0(f.per.c)}C ${r0(f.per.f)}F</span></div>`).join('');
         box.hidden = false;
         $('fName').setAttribute('aria-expanded', 'true');
+        if (suggIdx >= 0 && suggIdx < suggList.length) {
+          const optId = 'sg' + suggIdx;
+          $('fName').setAttribute('aria-activedescendant', optId);
+          $(optId)?.scrollIntoView({ block: 'nearest' });
+        } else {
+          $('fName').removeAttribute('aria-activedescendant');
+        }
       }
 
       function closeSugg() {
         $('sugg').hidden = true;
         suggIdx = -1;
         $('fName').setAttribute('aria-expanded', 'false');
+        $('fName').removeAttribute('aria-activedescendant');
       }
 
       function resetForm() {
@@ -2935,6 +3052,14 @@
       $('prevDay').onclick = () => go(addDays(S.date, -1));
       $('nextDay').onclick = () => go(addDays(S.date, 1));
       $('goToday').onclick = () => go(today());
+      $('datePickBtn').onclick = () => {
+        const dp = $('datePick');
+        if (typeof dp.showPicker === 'function') {
+          try { dp.showPicker(); return; } catch { /* fallback below */ }
+        }
+        dp.focus();
+        dp.click();
+      };
       $('datePick').onchange = e => { if (e.target.value) go(e.target.value); };
 
       function applyTheme(theme) {
@@ -2956,16 +3081,55 @@
       function setTab(t) {
         S.tab = t;
         lsSet(TAB_KEY, t);
-        document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t));
+        document.querySelectorAll('.tab').forEach(b => {
+          const sel = b.dataset.tab === t;
+          b.setAttribute('aria-selected', String(sel));
+          b.setAttribute('tabindex', sel ? '0' : '-1');
+        });
         ['today', 'progress', 'targets', 'foods'].forEach(p => { $('panel-' + p).hidden = p !== t; });
         renderAll();
       }
 
-      document.querySelectorAll('.tab').forEach(b => { b.onclick = () => setTab(b.dataset.tab); });
+      const tabButtons = [...document.querySelectorAll('.tab')];
+      tabButtons.forEach(b => { b.onclick = () => setTab(b.dataset.tab); });
+      document.querySelector('.tabs').addEventListener('keydown', e => {
+        const idx = tabButtons.indexOf(e.target.closest('.tab'));
+        if (idx < 0) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabButtons.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = tabButtons.length - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          const btn = tabButtons[nextIdx];
+          setTab(btn.dataset.tab);
+          btn.focus();
+        }
+      });
 
       $('mealPick').addEventListener('click', e => {
         const b = e.target.closest('[data-meal]');
         if (b) { S.meal = b.dataset.meal; renderMealPick(); renderClip(); }
+      });
+
+      $('mealPick').addEventListener('keydown', e => {
+        const b = e.target.closest('[data-meal]');
+        if (!b) return;
+        const idx = MEALS.findIndex(m => m.id === b.dataset.meal);
+        if (idx < 0) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (idx + 1) % MEALS.length;
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (idx - 1 + MEALS.length) % MEALS.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = MEALS.length - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          S.meal = MEALS[nextIdx].id;
+          renderMealPick();
+          renderClip();
+          $('mealPick').querySelector(`[data-meal="${cssEsc(S.meal)}"]`)?.focus();
+        }
       });
 
       $('modeFood').onclick = () => setMode('food');
@@ -2977,10 +3141,12 @@
       $('fName').addEventListener('input', () => {
         suggIdx = -1;
         openSugg();
-        const exact = allFoods().get(slug($('fName').value));
-        if (exact && exact.name.toLowerCase() === $('fName').value.trim().toLowerCase() && !$('fP').value && !$('fC').value && !$('fF').value) {
-          const typed = $('fName').value;
-          fillFood(exact);
+        const typed = $('fName').value;
+        const exactId = slug(typed);
+        const exact = allFoods().get(exactId);
+        if (exact && exact.name.toLowerCase() === typed.trim().toLowerCase() && !$('fP').value && !$('fC').value && !$('fF').value) {
+          const hasOtherMatches = suggList.some(item => item.id !== exactId);
+          fillFood(exact, hasOtherMatches);
           $('fName').value = typed;
         }
       });
@@ -3049,11 +3215,14 @@
       };
 
       $('simLogBtn').onclick = () => {
-        const p = Math.max(0, S.sim.p);
-        const c = Math.max(0, S.sim.c);
-        const f = Math.max(0, S.sim.f);
+        if (!canLogSimDelta(S.sim)) {
+          toast('Set non-negative macro deltas above 0 kcal to log.');
+          return;
+        }
+        const p = S.sim.p;
+        const c = S.sim.c;
+        const f = S.sim.f;
         const kcal = r0(kcalOf(p, c, f));
-        if (!kcal && !p && !c && !f) return;
         addEntries(S.date, [{ id: uid(), meal: S.meal, name: 'Simulated add', servings: 1, per: { kcal, p, c, f }, quick: true }]);
         S.sim = { p: 0, c: 0, f: 0 };
         toast(`Logged ${fmt(kcal)} kcal to ${MEAL_LABEL[S.meal]}.`);
@@ -3063,6 +3232,15 @@
       $('donutSlot').addEventListener('click', e => {
         const sl = e.target.closest('[data-slice]');
         if (sl) $('donutInspect').textContent = sl.dataset.info;
+      });
+
+      $('donutSlot').addEventListener('keydown', e => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const sl = e.target.closest('[data-slice]');
+        if (sl) {
+          e.preventDefault();
+          $('donutInspect').textContent = sl.dataset.info;
+        }
       });
 
       $('mealLog').addEventListener('click', e => {
@@ -3159,11 +3337,18 @@
           S.selected.clear();
           renderAll();
         } else if (e.target.id === 'selDel') {
-          const n = S.selected.size;
-          saveDay(S.date, { ...d, entries: entries.filter(x => !S.selected.has(x.id)) });
+          const targetDate = S.date;
+          const removed = entries.filter(x => S.selected.has(x.id));
+          if (!removed.length) return;
+          saveDay(targetDate, { ...d, entries: entries.filter(x => !S.selected.has(x.id)) });
           S.selected.clear();
           renderAll();
-          toast(`Deleted ${n} item${n > 1 ? 's' : ''}.`);
+          toast(`Deleted ${removed.length} item${removed.length > 1 ? 's' : ''}.`, () => {
+            const curDay = day(targetDate);
+            const restored = removed.map(item => ({ ...item, id: uid(), u: new Date().toISOString() }));
+            saveDay(targetDate, { ...curDay, entries: [...(curDay.entries || []), ...restored] });
+            renderAll();
+          });
         } else if (e.target.id === 'selClear') {
           S.selected.clear();
           renderAll();
@@ -3255,28 +3440,6 @@
 
       $('importJsonBtn').onclick = () => $('importJsonInput').click();
 
-      function validateBackup(parsed) {
-        if (!isPlainObj(parsed)) throw new Error('Backup must be a JSON object.');
-        const hasExpected = ['days', 'foods', 'weights', 'profile'].some(k => k in parsed);
-        if (!hasExpected) throw new Error('Backup is missing expected Macro Log fields (days, foods, weights, or profile).');
-        for (const k of ['days', 'foods', 'weights', 'profile', 'meta']) {
-          if (k in parsed && parsed[k] !== undefined && !isPlainObj(parsed[k])) {
-            throw new Error(`Invalid "${k}" section in backup.`);
-          }
-        }
-        if (parsed.days) {
-          for (const [d, v] of Object.entries(parsed.days)) {
-            if (!isPlainObj(v) || ('entries' in v && !Array.isArray(v.entries))) {
-              throw new Error(`Invalid day record "${d}" in backup.`);
-            }
-          }
-        }
-        if (parsed.profile) {
-          if ('targets' in parsed.profile && !isPlainObj(parsed.profile.targets)) throw new Error('Invalid profile.targets in backup.');
-          if ('checkins' in parsed.profile && !Array.isArray(parsed.profile.checkins)) throw new Error('Invalid profile.checkins in backup.');
-        }
-      }
-
       $('importJsonInput').addEventListener('change', e => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -3306,7 +3469,7 @@
         const kcal = kcalOf(p, c, f);
         if (!name) { toast('Enter a food name.'); $('nfName').focus(); return; }
         if (!kcal && !p && !c && !f) { toast('Enter protein, carbs, or fat.'); return; }
-        rememberFood(name, { kcal: r0(kcal), p, c, f }, 0);
+        rememberFood(name, { kcal: r0(kcal), p, c, f }, 0, true);
         ['nfName', 'nfP', 'nfC', 'nfF'].forEach(id => { $(id).value = ''; });
         toast(`Saved ${name} to food library.`);
         renderAll();
@@ -3336,10 +3499,20 @@
       });
 
       if (typeof ResizeObserver !== 'undefined') {
-        const ro = new ResizeObserver(() => {
-          if (S.tab === 'progress') {
-            renderWeightChart();
-            renderKcalChart();
+        let lastWWidth = 0;
+        let lastKWidth = 0;
+        const ro = new ResizeObserver(entries => {
+          if (S.tab !== 'progress') return;
+          for (const entry of entries) {
+            const w = Math.round(entry.target.clientWidth);
+            if (!w) continue;
+            if (entry.target === $('wChart') && w !== lastWWidth) {
+              lastWWidth = w;
+              renderWeightChart();
+            } else if (entry.target === $('kChart') && w !== lastKWidth) {
+              lastKWidth = w;
+              renderKcalChart();
+            }
           }
         });
         ro.observe($('wChart'));

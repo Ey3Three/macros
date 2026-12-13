@@ -6,14 +6,38 @@ import vm from 'node:vm';
 globalThis.window = globalThis;
 globalThis.document = { addEventListener() {}, getElementById() { return null; } };
 vm.runInThisContext(readFileSync(new URL('../public/sync.js', import.meta.url), 'utf8'));
-const { SyncError, ensure, merge, dayChanged, tomb, touch, gh, readGist } = globalThis.MacroSync;
+const { SyncError, ensure, merge, dayChanged, tomb, touch, canonical, sameData, gh, readGist, syncNow, changed, start } = globalThis.MacroSync;
 
 const {
   collectLiveEntries,
   shouldTrashEntry,
   reconcileStaleLinks,
   resolveFoodSpec,
+  diffFoodEdit,
+  diffWeightEdit,
+  detectTitleProp,
 } = await import('../scripts/notion-sync.mjs');
+
+// Load pure domain helpers directly from public/index.html's inline <script>
+const indexHtml = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+const scriptMatch = indexHtml.match(/<script>([\s\S]*?)<\/script>/);
+assert.ok(scriptMatch, 'public/index.html must contain an inline <script>');
+const origDoc = globalThis.document;
+delete globalThis.document;
+try {
+  vm.runInThisContext(scriptMatch[1], { filename: 'public/index.html' });
+} finally {
+  globalThis.document = origDoc;
+}
+const {
+  r2,
+  isCheckinDue,
+  checkinAdjustment,
+  coachLine,
+  validateBackup,
+  mergeFoodRecord,
+  canLogSimDelta,
+} = globalThis.MacroHelpers;
 
 const base = () => ensure({ days: {}, foods: {}, weights: {}, profile: { targets: {} } });
 const entry = (id, u, servings = 1) => ({ id, meal: 'lunch', name: 'Eggs', servings, per: { p: 12, c: 1, f: 10, kcal: 142 }, u });
@@ -254,4 +278,276 @@ test('notion-sync resolveFoodSpec disambiguates differing Quick Add / Simulated 
   const sim1 = resolveFoodSpec('Simulated add', { p: 25, c: 0, f: 0 }, true, known);
   const sim2 = resolveFoodSpec('Simulated add', { p: 0, c: 40, f: 5 }, true, known);
   assert.notEqual(sim1.id, sim2.id);
+});
+
+test('canonical equality ignores object key ordering and prevents redundant Gist PATCH writes', async () => {
+  const a = ensure({
+    profile: { targets: { kcal: 2600, p: 215, f: 80, c: 255 } },
+    weights: { '2026-12-09': { lb: 218.5 } },
+    foods: { oats: { name: 'Oats', per: { p: 10, c: 54, f: 6, kcal: 310 } } },
+    days: { '2026-12-09': { date: '2026-12-09', entries: [entry('e1', '2026-12-09T12:00:00Z')], done: { lunch: true } } },
+  });
+  const b = {
+    meta: {
+      notionSyncedAt: undefined,
+      notion: { entrySv: {}, entries: {}, weights: {}, foods: {} },
+      deleted: { weights: {}, foods: {}, entries: {} },
+      stamp: { done: {}, weights: {}, foods: {}, days: {} },
+    },
+    days: { '2026-12-09': { done: { lunch: true }, entries: [{ u: '2026-12-09T12:00:00Z', per: { kcal: 142, f: 10, c: 1, p: 12 }, servings: 1, name: 'Eggs', meal: 'lunch', id: 'e1' }], date: '2026-12-09' } },
+    foods: { oats: { per: { kcal: 310, f: 6, c: 54, p: 10 }, name: 'Oats' } },
+    weights: { '2026-12-09': { lb: 218.5 } },
+    profile: { targets: { c: 255, f: 80, p: 215, kcal: 2600 } },
+  };
+  assert.notEqual(JSON.stringify(a), JSON.stringify(b));
+  assert.equal(canonical(a), canonical(b));
+  assert.equal(sameData(a, b), true);
+
+  const origFetch = globalThis.fetch;
+  const origLS = globalThis.localStorage;
+  const store = new Map([['macros.sync.v1', JSON.stringify({ token: 'tok', gistId: 'gid1' })]]);
+  const calls = [];
+  let applied = false;
+  try {
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+    };
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({ url: String(url), method: init.method || 'GET' });
+      if ((init.method || 'GET') === 'GET') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'gid1', files: { 'macros.json': { truncated: false, content: JSON.stringify(b) } } }),
+        };
+      }
+      throw new Error('Unexpected write method: ' + init.method);
+    };
+    start({ data: () => a, apply: () => { applied = true; } }, { immediate: false });
+    await syncNow();
+    assert.deepEqual(calls.map((c) => c.method), ['GET']);
+    assert.equal(applied, false);
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.localStorage = origLS;
+  }
+});
+
+test('syncNow preserves local edits made while writeGist PATCH is in flight', async () => {
+  const origFetch = globalThis.fetch;
+  const origLS = globalThis.localStorage;
+  const lsMap = new Map([['macros.sync.v1', JSON.stringify({ token: 'tok', gistId: 'gid2' })]]);
+
+  let localData = base();
+  localData.days['2026-12-09'] = {
+    date: '2026-12-09',
+    entries: [entry('local-1', '2026-12-09T10:00:00.000Z')],
+    done: {},
+  };
+  const remoteData = base();
+  remoteData.days['2026-12-09'] = {
+    date: '2026-12-09',
+    entries: [entry('remote-1', '2026-12-09T11:00:00.000Z')],
+    done: {},
+  };
+
+  let releasePatch;
+  let patchStarted;
+  const patchStartedPromise = new Promise((r) => { patchStarted = r; });
+
+  try {
+    globalThis.localStorage = {
+      getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+      setItem: (k, v) => { lsMap.set(k, String(v)); },
+    };
+    globalThis.fetch = async (url, init = {}) => {
+      const method = (init.method || 'GET').toUpperCase();
+      if (method === 'GET') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'gid2', files: { 'macros.json': { truncated: false, content: JSON.stringify(remoteData) } } }),
+        };
+      }
+      if (method === 'PATCH') {
+        patchStarted();
+        await new Promise((r) => { releasePatch = r; });
+        return { ok: true, status: 200, json: async () => ({ id: 'gid2' }) };
+      }
+      throw new Error('Unexpected method ' + method);
+    };
+
+    start({
+      data: () => localData,
+      apply: (next) => { localData = next; },
+    }, { immediate: false });
+
+    const syncPromise = syncNow();
+    await patchStartedPromise;
+
+    // Simulate a user logging another entry while writeGist PATCH is still awaiting!
+    const before = JSON.parse(JSON.stringify(localData.days['2026-12-09']));
+    const after = {
+      ...before,
+      entries: [...before.entries, entry('inflight-2', '2026-12-09T12:00:00.000Z')],
+    };
+    dayChanged(localData, '2026-12-09', before, after);
+    localData.days['2026-12-09'] = after;
+    changed();
+
+    releasePatch();
+    await syncPromise;
+
+    const finalIds = localData.days['2026-12-09'].entries.map((e) => e.id).sort();
+    assert.deepEqual(finalIds, ['inflight-2', 'local-1', 'remote-1']);
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.localStorage = origLS;
+  }
+});
+
+test('domain helpers: isCheckinDue requires both weight trend AND >=5 logged days plus 7-day spacing', () => {
+  assert.equal(isCheckinDue([], '2026-12-10', true, 5), true);
+  assert.equal(isCheckinDue([], '2026-12-10', false, 6), false);
+  assert.equal(isCheckinDue([], '2026-12-10', true, 4), false);
+  assert.equal(isCheckinDue([{ date: '2026-12-05' }], '2026-12-10', true, 7), false);
+  assert.equal(isCheckinDue([{ date: '2026-12-03' }], '2026-12-10', true, 5), true);
+});
+
+test('domain helpers: checkinAdjustment enforces 1500 kcal and 50 g carb floors', () => {
+  assert.deepEqual(checkinAdjustment({ kcal: 2600, c: 255 }, -125), { kcal: 2475, c: 224, delta: -125 });
+  assert.deepEqual(checkinAdjustment({ kcal: 2600, c: 255 }, 0), { kcal: 2600, c: 255, delta: 0 });
+  // Calorie floor at 1500
+  assert.deepEqual(checkinAdjustment({ kcal: 1550, c: 120 }, -125), { kcal: 1500, c: 108, delta: -50 });
+  assert.deepEqual(checkinAdjustment({ kcal: 1500, c: 120 }, -125), { kcal: 1500, c: 120, delta: 0 });
+  // Carb floor at 50g keeps effDelta consistent with carb reduction
+  assert.deepEqual(checkinAdjustment({ kcal: 2200, c: 60 }, -125), { kcal: 2160, c: 50, delta: -40 });
+  assert.deepEqual(checkinAdjustment({ kcal: 2200, c: 50 }, -125), { kcal: 2200, c: 50, delta: 0 });
+});
+
+test('domain helpers: coachLine handles zero intake, slightly over, far over, and remaining', () => {
+  const target = { kcal: 2600, p: 215 };
+  assert.match(coachLine({ kcal: 0, p: 0 }, target), /215 g protein/);
+  assert.match(coachLine({ kcal: 2800, p: 220 }, target), /Above daily kcal target/);
+  assert.match(coachLine({ kcal: 2680, p: 220 }, target), /Protein target met and 80 kcal over/);
+  assert.match(coachLine({ kcal: 2680, p: 180 }, target), /80 kcal over target with 35 g protein still needed/);
+  assert.match(coachLine({ kcal: 2300, p: 150 }, target), /300 kcal left with 65 g protein still needed/);
+  assert.match(coachLine({ kcal: 2000, p: 220 }, target), /Protein target met for the day/);
+  assert.match(coachLine({ kcal: 1500, p: 120 }, target), /95 g protein and 1,100 kcal remaining/);
+});
+
+test('domain helpers: r2 quarter stepping avoids floating point drift', () => {
+  assert.equal(r2(0.25 + 0.25), 0.5);
+  assert.equal(r2(1.25 - 0.25), 1);
+  assert.equal(r2(0.1 + 0.2), 0.3);
+  assert.equal(r2(0.75 + 0.25), 1);
+  assert.equal(r2(1.3333), 1.33);
+});
+
+test('domain helpers: validateBackup rejects arrays, primitives, and malformed sections', () => {
+  assert.throws(() => validateBackup(null), /JSON object/);
+  assert.throws(() => validateBackup([]), /JSON object/);
+  assert.throws(() => validateBackup('hello'), /JSON object/);
+  assert.throws(() => validateBackup(42), /JSON object/);
+  assert.throws(() => validateBackup({ unrelated: true }), /missing expected/);
+  assert.throws(() => validateBackup({ days: [] }), /Invalid "days"/);
+  assert.throws(() => validateBackup({ days: { '2026-12-09': { entries: 'bad' } } }), /Invalid day record/);
+  assert.throws(() => validateBackup({ profile: { targets: [] } }), /Invalid profile\.targets/);
+  assert.throws(() => validateBackup({ profile: { checkins: {} } }), /Invalid profile\.checkins/);
+  assert.doesNotThrow(() => validateBackup({ days: { '2026-12-09': { entries: [] } }, foods: {}, weights: {}, profile: { targets: {}, checkins: [] } }));
+});
+
+test('domain helpers: mergeFoodRecord preserves master macros on meal log and updates only on explicit overwrite', () => {
+  const existing = { name: 'Chicken breast', per: { kcal: 262, p: 52, c: 0, f: 6 }, uses: 4, notion: true };
+  const afterLog = mergeFoodRecord(existing, 'Chicken breast', { kcal: 400, p: 70, c: 10, f: 10 }, 1, '2026-12-10', false);
+  assert.deepEqual(afterLog.per, existing.per);
+  assert.equal(afterLog.uses, 5);
+  assert.equal(afterLog.notion, true);
+  assert.equal(afterLog.lastUsed, '2026-12-10');
+
+  const afterEdit = mergeFoodRecord(existing, 'Chicken breast', { kcal: 300, p: 60, c: 0, f: 6.7 }, 0, '2026-12-10', true);
+  assert.deepEqual(afterEdit.per, { kcal: 300, p: 60, c: 0, f: 6.7 });
+  assert.equal(afterEdit.uses, 4);
+  assert.equal(afterEdit.notion, true);
+
+  const created = mergeFoodRecord(undefined, 'New food', { kcal: 150, p: 20, c: 10, f: 3 }, 1, '2026-12-10', false);
+  assert.equal(created.name, 'New food');
+  assert.equal(created.uses, 1);
+  assert.deepEqual(created.per, { kcal: 150, p: 20, c: 10, f: 3 });
+});
+
+test('domain helpers: canLogSimDelta guards against zero, net-negative, or mixed-sign simulator deltas', () => {
+  assert.equal(canLogSimDelta({ p: 0, c: 0, f: 0 }), false);
+  assert.equal(canLogSimDelta({ p: -10, c: 0, f: 0 }), false);
+  assert.equal(canLogSimDelta({ p: 5, c: -50, f: 0 }), false);
+  assert.equal(canLogSimDelta({ p: 50, c: -10, f: 0 }), false);
+  assert.equal(canLogSimDelta({ p: 25, c: 0, f: 0 }), true);
+  assert.equal(canLogSimDelta({ p: 0, c: 30, f: 5 }), true);
+});
+
+test('notion-sync diffFoodEdit and diffWeightEdit propagate newer edits and skip identical values', () => {
+  const syncedAt = '2026-12-10T10:00:00.000Z';
+
+  // Identical macros -> no edit even if local stamp is newer (e.g., uses bump)
+  assert.equal(
+    diffFoodEdit(
+      { per: { p: 52, c: 0, f: 6 } },
+      '2026-12-10T12:00:00.000Z',
+      { per: { p: 52, c: 0, f: 6 }, lastEdited: '2026-12-09T10:00:00.000Z' },
+      syncedAt,
+    ),
+    null,
+  );
+
+  // Local macro edit newer than notionSyncedAt -> propagate to Notion
+  assert.deepEqual(
+    diffFoodEdit(
+      { per: { p: 55, c: 2, f: 5 } },
+      '2026-12-10T12:00:00.000Z',
+      { per: { p: 52, c: 0, f: 6 }, lastEdited: '2026-12-09T10:00:00.000Z' },
+      syncedAt,
+    ),
+    { direction: 'toNotion', per: { p: 55, c: 2, f: 5 } },
+  );
+
+  // Notion macro edit newer than both local and syncedAt -> propagate to local
+  assert.deepEqual(
+    diffFoodEdit(
+      { per: { p: 52, c: 0, f: 6 } },
+      '2026-12-09T10:00:00.000Z',
+      { per: { p: 48, c: 1, f: 4, kcal: 232 }, lastEdited: '2026-12-10T11:00:00.000Z' },
+      syncedAt,
+    ),
+    { direction: 'toLocal', per: { p: 48, c: 1, f: 4, kcal: 232 } },
+  );
+
+  // Unedited starter food (no local stamp) does not overwrite Notion
+  assert.deepEqual(
+    diffFoodEdit(
+      { per: { p: 52, c: 0, f: 6 } },
+      undefined,
+      { per: { p: 50, c: 0, f: 5, kcal: 245 }, lastEdited: '2026-12-08T10:00:00.000Z' },
+      syncedAt,
+    ),
+    { direction: 'toLocal', per: { p: 50, c: 0, f: 5, kcal: 245 } },
+  );
+
+  // Weigh-in edit propagation
+  assert.equal(diffWeightEdit({ lb: 218.4 }, '2026-12-10T12:00:00.000Z', { lb: 218.4, lastEdited: '2026-12-09T10:00:00.000Z' }, syncedAt), null);
+  assert.deepEqual(
+    diffWeightEdit({ lb: 217.6 }, '2026-12-10T12:00:00.000Z', { lb: 218.4, lastEdited: '2026-12-09T10:00:00.000Z' }, syncedAt),
+    { direction: 'toNotion', lb: 217.6 },
+  );
+  assert.deepEqual(
+    diffWeightEdit({ lb: 218.4 }, '2026-12-09T10:00:00.000Z', { lb: 216.9, lastEdited: '2026-12-10T11:30:00.000Z' }, syncedAt),
+    { direction: 'toLocal', lb: 216.9 },
+  );
+});
+
+test('notion-sync detectTitleProp discovers Daily Food Log title property dynamically', () => {
+  assert.equal(detectTitleProp([]), '');
+  assert.equal(detectTitleProp([{ properties: { Date: { type: 'date' }, Meal: { type: 'title' } } }]), 'Meal');
+  assert.equal(detectTitleProp([{ properties: { '': { type: 'title' }, Servings: { type: 'number' } } }]), '');
+  assert.equal(detectTitleProp([{ properties: { Date: { type: 'date' } } }], 'Title'), 'Title');
 });
