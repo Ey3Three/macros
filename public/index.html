@@ -32,6 +32,7 @@
       --charcoal: #1f2937;
       --slate: #4b5563;
       --silver: #9ca3af;
+      --fat-start: #d1d5db;
       --good: #111827;
       --good-bg: #f3f4f6;
       --warn: #b91c1c;
@@ -62,6 +63,7 @@
       --charcoal: #e4e4e7;
       --slate: #a1a1aa;
       --silver: #71717a;
+      --fat-start: #52525b;
       --good: #ffffff;
       --good-bg: #27272a;
       --warn: #f87171;
@@ -78,6 +80,18 @@
 
     [hidden] {
       display: none !important;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
     }
 
     body {
@@ -171,8 +185,8 @@
       width: 34px;
       height: 34px;
       border-radius: 10px;
-      background: var(--ink);
-      color: #ffffff;
+      background: var(--btn);
+      color: var(--btn-text);
       display: grid;
       place-items: center;
       border: 1px solid var(--line-strong);
@@ -522,7 +536,7 @@
 
     .bar.p > i { background: linear-gradient(90deg, var(--red-strong), var(--red)); }
     .bar.c > i { background: linear-gradient(90deg, var(--slate), var(--ink)); }
-    .bar.f > i { background: linear-gradient(90deg, #d1d5db, var(--silver)); }
+    .bar.f > i { background: linear-gradient(90deg, var(--fat-start), var(--silver)); }
     .bar.k > i { background: linear-gradient(90deg, var(--ink), var(--red)); }
 
     .left {
@@ -669,7 +683,7 @@
       letter-spacing: 0.06em;
     }
 
-    input[type="text"], input[type="number"], input[type="date"].plain, select {
+    input[type="text"], input[type="password"], input[type="number"], input[type="date"].plain, select {
       width: 100%;
       padding: 9px 11px;
       border: 1px solid var(--line);
@@ -1205,8 +1219,8 @@
     .tip {
       position: absolute;
       pointer-events: none;
-      background: var(--ink);
-      color: #ffffff;
+      background: var(--btn);
+      color: var(--btn-text);
       border: 1px solid var(--red);
       font-size: 12px;
       padding: 6px 9px;
@@ -1321,8 +1335,8 @@
       left: 50%;
       bottom: calc(24px + env(safe-area-inset-bottom, 0px));
       transform: translateX(-50%);
-      background: var(--ink);
-      color: #ffffff;
+      background: var(--btn);
+      color: var(--btn-text);
       border: 1px solid var(--red);
       padding: 10px 16px;
       border-radius: 12px;
@@ -1336,7 +1350,7 @@
     }
 
     .toast button {
-      border: 1px solid #ffffff;
+      border: 1px solid var(--btn-text);
       background: var(--red);
       color: #ffffff;
       border-radius: 8px;
@@ -1495,20 +1509,20 @@
                   <div class="sugg" id="sugg" role="listbox" hidden></div>
                 </div>
                 <div class="row">
-                  <div class="field"><label for="fServ">Servings</label><input type="number" id="fServ" min="0.25" step="0.25" value="1" inputmode="decimal"></div>
-                  <div class="field"><label for="fP">Protein g</label><input type="number" id="fP" min="0" step="1" inputmode="decimal" placeholder="0"></div>
-                  <div class="field"><label for="fC">Carbs g</label><input type="number" id="fC" min="0" step="1" inputmode="decimal" placeholder="0"></div>
-                  <div class="field"><label for="fF">Fat g</label><input type="number" id="fF" min="0" step="1" inputmode="decimal" placeholder="0"></div>
-                  <div class="field"><label for="fK">kcal</label><input type="number" id="fK" min="0" step="1" inputmode="decimal" placeholder="auto"></div>
+                  <div class="field"><label for="fServ">Servings</label><input type="number" id="fServ" min="0.01" step="any" value="1" inputmode="decimal"></div>
+                  <div class="field"><label for="fP">Protein g</label><input type="number" id="fP" min="0" step="any" inputmode="decimal" placeholder="0"></div>
+                  <div class="field"><label for="fC">Carbs g</label><input type="number" id="fC" min="0" step="any" inputmode="decimal" placeholder="0"></div>
+                  <div class="field"><label for="fF">Fat g</label><input type="number" id="fF" min="0" step="any" inputmode="decimal" placeholder="0"></div>
+                  <div class="field"><label for="fK">kcal</label><input type="number" id="fK" min="0" step="any" inputmode="decimal" placeholder="auto"></div>
                 </div>
                 <div class="small muted">Macros are per serving. Leave kcal empty to calculate automatically (4 / 4 / 9 kcal per gram).</div>
               </div>
               <div id="quickFields" class="grid" style="gap:12px" hidden>
                 <div class="row">
-                  <div class="field"><label for="qK">kcal</label><input type="number" id="qK" min="0" step="1" inputmode="decimal" placeholder="auto"></div>
-                  <div class="field"><label for="qP">Protein g</label><input type="number" id="qP" min="0" step="1" inputmode="decimal" placeholder="0"></div>
-                  <div class="field"><label for="qC">Carbs g</label><input type="number" id="qC" min="0" step="1" inputmode="decimal" placeholder="0"></div>
-                  <div class="field"><label for="qF">Fat g</label><input type="number" id="qF" min="0" step="1" inputmode="decimal" placeholder="0"></div>
+                  <div class="field"><label for="qK">kcal</label><input type="number" id="qK" min="0" step="any" inputmode="decimal" placeholder="auto"></div>
+                  <div class="field"><label for="qP">Protein g</label><input type="number" id="qP" min="0" step="any" inputmode="decimal" placeholder="0"></div>
+                  <div class="field"><label for="qC">Carbs g</label><input type="number" id="qC" min="0" step="any" inputmode="decimal" placeholder="0"></div>
+                  <div class="field"><label for="qF">Fat g</label><input type="number" id="qF" min="0" step="any" inputmode="decimal" placeholder="0"></div>
                 </div>
                 <div class="field"><label for="qN">Label (optional)</label><input type="text" id="qN" placeholder="Post-lift shake, coffee, restaurant bite…"></div>
               </div>
@@ -1622,7 +1636,7 @@
             </div>
             <form id="tForm" class="grid" style="gap:12px">
               <div class="row">
-                <div class="field"><label for="tK">kcal</label><input type="number" id="tK" min="1000" step="10"></div>
+                <div class="field"><label for="tK">kcal</label><input type="number" id="tK" min="1000" step="1"></div>
                 <div class="field"><label for="tP">Protein g</label><input type="number" id="tP" min="0" step="1"></div>
                 <div class="field"><label for="tF">Fat g</label><input type="number" id="tF" min="0" step="1"></div>
                 <div class="field"><label for="tC">Carbs g</label><input type="number" id="tC" min="0" step="1"></div>
@@ -1650,8 +1664,8 @@
             <p class="small muted" style="margin-top:0">Export a JSON snapshot of your meals, weights, foods, and targets, or restore from a file.</p>
             <div class="actions">
               <button class="btn ghost sm" type="button" id="exportJson">Export JSON</button>
-              <label class="btn ghost sm" for="importJsonInput" style="margin:0">Import JSON</label>
-              <input type="file" id="importJsonInput" accept="application/json" hidden>
+              <button class="btn ghost sm" type="button" id="importJsonBtn">Import JSON</button>
+              <input type="file" id="importJsonInput" accept="application/json" class="sr-only" tabindex="-1" aria-hidden="true">
             </div>
           </div>
         </div>
@@ -1717,9 +1731,9 @@
         </div>
         <form id="newFoodForm" class="row" autocomplete="off">
           <div class="field" style="grid-column: span 2"><label for="nfName">Food name</label><input type="text" id="nfName" placeholder="e.g., Cottage cheese 2%"></div>
-          <div class="field"><label for="nfP">Protein g</label><input type="number" id="nfP" min="0" step="0.5" placeholder="0"></div>
-          <div class="field"><label for="nfC">Carbs g</label><input type="number" id="nfC" min="0" step="0.5" placeholder="0"></div>
-          <div class="field"><label for="nfF">Fat g</label><input type="number" id="nfF" min="0" step="0.5" placeholder="0"></div>
+          <div class="field"><label for="nfP">Protein g</label><input type="number" id="nfP" min="0" step="any" placeholder="0"></div>
+          <div class="field"><label for="nfC">Carbs g</label><input type="number" id="nfC" min="0" step="any" placeholder="0"></div>
+          <div class="field"><label for="nfF">Fat g</label><input type="number" id="nfF" min="0" step="any" placeholder="0"></div>
           <div class="field" style="align-self:end"><button class="btn" type="submit">Save food</button></div>
         </form>
       </div>
@@ -1787,6 +1801,9 @@
       const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
       const r0 = n => Math.round(n);
       const r1 = n => Math.round(n * 10) / 10;
+      const r2 = n => Math.round(n * 100) / 100;
+      const isPlainObj = v => typeof v === 'object' && v !== null && !Array.isArray(v);
+      const cssEsc = s => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(String(s)) : String(s).replace(/["\\]/g, '\\$&');
       const fmt = n => r0(n).toLocaleString('en-US');
       const kcalOf = (p, c, f) => p * 4 + c * 4 + f * 9;
       const slug = s => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'food';
@@ -1857,22 +1874,30 @@
         data: null,
         init() {
           const saved = lsGet(STORAGE_KEY, null);
-          if (!saved || !saved.foods || Object.keys(saved.foods).length === 0) {
+          if (saved === null) {
             this.data = {
-              days: saved?.days || {},
-              foods: { ...STARTER_FOODS },
-              weights: saved?.weights || {},
-              profile: saved?.profile || defaultProfile(),
-              meta: saved?.meta
+              days: {},
+              foods: structuredClone(STARTER_FOODS),
+              weights: {},
+              profile: defaultProfile(),
+              meta: undefined
             };
             lsSet(STORAGE_KEY, this.data);
           } else {
+            const def = defaultProfile();
+            const sp = isPlainObj(saved.profile) ? saved.profile : {};
             this.data = {
-              days: saved.days || {},
-              foods: saved.foods || {},
-              weights: saved.weights || {},
-              profile: saved.profile || defaultProfile(),
-              meta: saved.meta
+              days: isPlainObj(saved.days) ? saved.days : {},
+              foods: isPlainObj(saved.foods) ? saved.foods : {},
+              weights: isPlainObj(saved.weights) ? saved.weights : {},
+              profile: {
+                ...def,
+                ...sp,
+                targets: { ...PLAN, ...(isPlainObj(sp.targets) ? sp.targets : {}) },
+                calc: { ...def.calc, ...(isPlainObj(sp.calc) ? sp.calc : {}) },
+                checkins: Array.isArray(sp.checkins) ? sp.checkins : []
+              },
+              meta: isPlainObj(saved.meta) ? saved.meta : undefined
             };
           }
           S.days = new Map(Object.entries(this.data.days));
@@ -1913,13 +1938,22 @@
           lsSet(STORAGE_KEY, this.data);
         },
         replaceAll(payload) {
+          const def = defaultProfile();
+          const p = isPlainObj(payload.profile) ? payload.profile : {};
           this.data = {
-            days: payload.days || {},
-            foods: payload.foods && Object.keys(payload.foods).length ? payload.foods : { ...STARTER_FOODS },
-            weights: payload.weights || {},
-            profile: payload.profile || defaultProfile(),
-            meta: payload.meta
+            days: isPlainObj(payload.days) ? payload.days : {},
+            foods: isPlainObj(payload.foods) ? payload.foods : {},
+            weights: isPlainObj(payload.weights) ? payload.weights : {},
+            profile: {
+              ...def,
+              ...p,
+              targets: { ...PLAN, ...(isPlainObj(p.targets) ? p.targets : {}) },
+              calc: { ...def.calc, ...(isPlainObj(p.calc) ? p.calc : {}) },
+              checkins: Array.isArray(p.checkins) ? p.checkins : []
+            },
+            meta: isPlainObj(payload.meta) ? payload.meta : undefined
           };
+          if (window.MacroSync) MacroSync.ensure(this.data);
           lsSet(STORAGE_KEY, this.data);
           this.init();
         }
@@ -2017,7 +2051,7 @@
         const cis = prof().checkins || [];
         const last = cis.length ? cis[cis.length - 1].date : null;
         if (last && diffDays(last, today()) < 7) return false;
-        return !!weightRate(today(), 14) || intake(today(), 7).days >= 5;
+        return !!weightRate(today(), 14) && intake(today(), 7).days >= 5;
       }
 
       function analyze(strength) {
@@ -2032,6 +2066,10 @@
         }
         if (i.days < 5) {
           out.text = `Only ${i.days} of the last 7 days are logged (≥800 kcal). Log at least 5 days for a reliable weekly check-in.`;
+          return out;
+        }
+        if (!t.kcal) {
+          out.text = 'Set a daily calorie target on the Targets tab before running a weekly check-in.';
           return out;
         }
         if (Math.abs(i.kcal - t.kcal) / t.kcal > 0.1) {
@@ -2060,25 +2098,40 @@
         return out;
       }
 
+      function checkinAdjustment(t, delta) {
+        if (!delta) return { kcal: t.kcal, c: t.c, delta: 0 };
+        let nextKcal = Math.max(1500, t.kcal + delta);
+        let effDelta = nextKcal - t.kcal;
+        let nextC = r0(t.c + effDelta / 4);
+        if (nextC < 50) {
+          nextC = 50;
+          effDelta = (nextC - t.c) * 4;
+          nextKcal = Math.max(1500, t.kcal + effDelta);
+          effDelta = nextKcal - t.kcal;
+        }
+        return { kcal: nextKcal, c: nextC, delta: effDelta };
+      }
+
       function recordCheckin(apply) {
         const a = analyze(S.strength);
         const p = structuredClone(prof());
         const t = p.targets;
-        if (apply && a.delta) {
-          t.kcal = Math.max(1500, t.kcal + a.delta);
-          t.c = Math.max(50, r0(t.c + a.delta / 4));
+        const adj = checkinAdjustment(t, a.delta);
+        if (apply && adj.delta) {
+          t.kcal = adj.kcal;
+          t.c = adj.c;
         }
         p.checkins = [...(p.checkins || []), {
           date: today(),
           strength: S.strength,
           rate: a.w ? r1(a.w.pctWeek) : null,
           avgKcal: r0(a.i.kcal),
-          delta: apply ? a.delta : 0,
+          delta: apply ? adj.delta : 0,
           kcal: t.kcal,
           note: a.text
         }].slice(-52);
         Store.put('meta', 'profile', p);
-        toast(apply && a.delta ? `Updated targets: ${fmt(t.kcal)} kcal, ${t.c} g carbs.` : 'Check-in saved.');
+        toast(apply && adj.delta ? `Updated targets: ${fmt(t.kcal)} kcal, ${t.c} g carbs.` : 'Check-in saved.');
         renderAll();
       }
 
@@ -2090,7 +2143,8 @@
           name,
           per: { kcal: r1(per.kcal), p: r1(per.p), c: r1(per.c), f: r1(per.f) },
           uses: ((prev && prev.uses) || 0) + bump,
-          lastUsed: today()
+          lastUsed: today(),
+          ...(prev && prev.notion ? { notion: prev.notion } : {})
         };
         Store.put('foods', id, food);
         return id;
@@ -2216,16 +2270,20 @@
       }
 
       function coachLine(tot, t) {
-        if (!tot.kcal) return `Anchor your day with ${t.p} g protein (~1 g/lb) to build muscle while keeping calories controlled.`;
+        if (!tot.kcal) return `Anchor your day with ${fmt(t.p)} g protein (~1 g/lb) to build muscle while keeping calories controlled.`;
         const pl = t.p - tot.p;
         const kl = t.kcal - tot.kcal;
         if (kl < -150) return 'Above daily kcal target. Stay consistent across the week—trends matter more than one day.';
+        if (kl < 0) return pl <= 0
+          ? `Protein target met and ${fmt(-kl)} kcal over daily target—well within normal daily variance.`
+          : `${fmt(-kl)} kcal over target with ${fmt(pl)} g protein still needed. Prioritize lean protein next time.`;
         if (pl > 40 && kl < pl * 4 + 200) return `${fmt(kl)} kcal left with ${fmt(pl)} g protein still needed. Prioritize lean protein sources.`;
         if (pl <= 0) return 'Protein target met for the day. Balance remaining calories with carbs and fat.';
         return `${fmt(pl)} g protein and ${fmt(kl)} kcal remaining.`;
       }
 
       function renderDonut(m) {
+        $('donutInspect').textContent = 'Click a slice to inspect';
         const pKcal = Math.max(0, m.p * 4);
         const cKcal = Math.max(0, m.c * 4);
         const fKcal = Math.max(0, m.f * 9);
@@ -2246,7 +2304,8 @@
         let offset = 0;
         const circles = slices.map(s => {
           const len = (s.kcal / total) * circ;
-          const seg = `<circle class="donut-slice" data-slice="${s.name}" data-info="${s.name}: ${fmt(s.grams)} g (${r0((s.kcal / total) * 100)}%, ${fmt(s.kcal)} kcal)" cx="50" cy="50" r="34" fill="none" stroke="${s.color}" stroke-width="14" stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 50 50)"/>`;
+          const info = `${s.name}: ${fmt(s.grams)} g (${r0((s.kcal / total) * 100)}%, ${fmt(s.kcal)} kcal)`;
+          const seg = `<circle class="donut-slice" data-slice="${esc(s.name)}" data-info="${esc(info)}" cx="50" cy="50" r="34" fill="none" stroke="${s.color}" stroke-width="14" stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 50 50)"/>`;
           offset += len;
           return seg;
         }).join('');
@@ -2320,20 +2379,21 @@
       function entryRow(e) {
         const t = totals(e);
         const sel = S.selected.has(e.id);
+        const eid = esc(e.id);
         return `<li class="entry ${sel ? 'sel' : ''}">
-          <input type="checkbox" data-sel="${e.id}" ${sel ? 'checked' : ''} aria-label="Select ${esc(e.name)}">
+          <input type="checkbox" data-sel="${eid}" ${sel ? 'checked' : ''} aria-label="Select ${esc(e.name)}">
           <div class="nm">
             <div>${esc(e.name)}${e.quick ? '<span class="src">Quick</span>' : ''}</div>
             <div class="mm num">${fmt(t.p)}P · ${fmt(t.c)}C · ${fmt(t.f)}F</div>
           </div>
           <span class="step">
-            <button type="button" data-serv="${e.id}" data-by="-0.25" aria-label="Decrease servings">−</button>
-            <span class="num">${r1(e.servings)}×</span>
-            <button type="button" data-serv="${e.id}" data-by="0.25" aria-label="Increase servings">+</button>
+            <button type="button" data-serv="${eid}" data-by="-0.25" aria-label="Decrease servings">−</button>
+            <span class="num">${r2(num(e.servings))}×</span>
+            <button type="button" data-serv="${eid}" data-by="0.25" aria-label="Increase servings">+</button>
           </span>
           <span style="display:flex;align-items:center;gap:4px">
             <span class="kc num">${fmt(t.kcal)}</span>
-            <button type="button" class="x" data-del="${e.id}" aria-label="Delete ${esc(e.name)}">✕</button>
+            <button type="button" class="x" data-del="${eid}" aria-label="Delete ${esc(e.name)}">✕</button>
           </span>
         </li>`;
       }
@@ -2374,7 +2434,7 @@
         if (!d) { $('fromList').innerHTML = ''; return; }
         const es = day(d).entries || [];
         if (!es.length) {
-          $('fromList').innerHTML = `<div class="small muted">Nothing logged on ${fmtDay(d)}.</div>`;
+          $('fromList').innerHTML = `<div class="small muted">Nothing logged on ${esc(fmtDay(d))}.</div>`;
           return;
         }
         $('fromList').innerHTML = MEALS.map(m => {
@@ -2392,6 +2452,7 @@
         }
         const a = analyze(S.strength);
         const t = T();
+        const adj = checkinAdjustment(t, a.delta);
         slot.innerHTML = `<div class="card checkin">
           <div class="card-head">
             <h2>Weekly check-in</h2>
@@ -2400,7 +2461,7 @@
           <div class="kv">
             <div><b class="num">${a.w ? (a.w.pctWeek > 0 ? '+' : '') + r1(a.w.pctWeek) + '%' : '—'}</b><span>14-day weight rate / wk</span></div>
             <div><b class="num">${a.i.days ? fmt(a.i.kcal) : '—'}</b><span>7-day avg kcal (${a.i.days}/7d)</span></div>
-            <div><b class="num">${a.i.days ? fmt(a.i.p) + ' g' : '—'}</b><span>7-day avg protein (target ${t.p} g)</span></div>
+            <div><b class="num">${a.i.days ? fmt(a.i.p) + ' g' : '—'}</b><span>7-day avg protein (target ${fmt(t.p)} g)</span></div>
           </div>
           <div class="actions">
             <span class="lab">Strength</span>
@@ -2408,10 +2469,10 @@
               ${[['up', 'Climbing'], ['flat', 'Flat'], ['down', 'Dropping']].map(([v, l]) => `<button type="button" data-str="${v}" aria-pressed="${S.strength === v}">${l}</button>`).join('')}
             </div>
           </div>
-          <p class="rec ${a.tone}">${esc(a.text)}</p>
+          <p class="rec ${esc(a.tone)}">${esc(a.text)}</p>
           <div class="actions">
-            ${a.delta
-              ? `<button class="btn" type="button" id="ciApply">${a.delta > 0 ? 'Add' : 'Trim'} ${STEP_KCAL} kcal → ${fmt(t.kcal + a.delta)} kcal</button><button class="btn ghost" type="button" id="ciKeep">Keep current targets</button>`
+            ${adj.delta
+              ? `<button class="btn" type="button" id="ciApply">${adj.delta > 0 ? 'Add' : 'Trim'} ${fmt(Math.abs(adj.delta))} kcal → ${fmt(adj.kcal)} kcal (${fmt(adj.c)} g carbs)</button><button class="btn ghost" type="button" id="ciKeep">Keep current targets</button>`
               : `<button class="btn" type="button" id="ciKeep">Save check-in</button>`}
           </div>
         </div>`;
@@ -2448,11 +2509,17 @@
       function renderWeightChart() {
         const host = $('wChart');
         let data = trendSeries();
-        if (S.wSpan > 0) data = data.filter(p => diffDays(p.d, today()) <= S.wSpan);
+        if (S.wSpan > 0) {
+          const tDay = today();
+          data = data.filter(p => {
+            const age = diffDays(p.d, tDay);
+            return age >= 0 && age <= S.wSpan;
+          });
+        }
         document.querySelectorAll('[data-wspan]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.wspan) === S.wSpan)));
 
         if (data.length < 2) {
-          host.innerHTML = `<div class="note">${data.length ? `One weigh-in logged (${data[0].lb} lb on ${fmtShort(data[0].d)}). ` : ''}Log at least 2 weigh-ins to plot your weight and smoothed trend.</div>`;
+          host.innerHTML = `<div class="note">${data.length ? `One weigh-in logged (${r1(num(data[0].lb))} lb on ${esc(fmtShort(data[0].d))}). ` : ''}Log at least 2 weigh-ins to plot your weight and smoothed trend.</div>`;
           return;
         }
 
@@ -2484,13 +2551,14 @@
         const cross = svg.querySelector('#wCross');
         svg.addEventListener('pointermove', ev => {
           const rect = svg.getBoundingClientRect();
+          if (!rect.width || !rect.height) return;
           const x = ((ev.clientX - rect.left) * W) / rect.width;
           let best = data[0];
           data.forEach(p => { if (Math.abs(X(p.d) - x) < Math.abs(X(best.d) - x)) best = p; });
           cross.setAttribute('x1', X(best.d));
           cross.setAttribute('x2', X(best.d));
           cross.setAttribute('visibility', 'visible');
-          setTip(host, `<b>${fmtDay(best.d)}</b><br>${best.lb} lb · trend ${r1(best.t)} lb`, (X(best.d) * rect.width) / W, (Y(best.lb) * rect.height) / H);
+          setTip(host, `<b>${esc(fmtDay(best.d))}</b><br>${r1(num(best.lb))} lb · trend ${r1(num(best.t))} lb`, (X(best.d) * rect.width) / W, (Y(best.lb) * rect.height) / H);
         });
         svg.addEventListener('pointerleave', () => {
           cross.setAttribute('visibility', 'hidden');
@@ -2528,9 +2596,10 @@
           if (!x.kcal) return '';
           const h = Math.max(2, base - Y(x.kcal));
           const w = Math.max(3, bw - 4);
+          const r = Math.min(3, w / 2, h);
           const X = m.l + i * bw + 2;
           const fill = x.d === today() ? 'var(--red)' : 'var(--ink)';
-          return `<path d="M${X},${base}v${-(h - 3)}q0,-3 3,-3h${Math.max(0, w - 6)}q3,0 3,3v${h - 3}z" fill="${fill}" opacity="${x.d === today() ? 1 : 0.82}"/>`;
+          return `<path d="M${X},${base}v${-(h - r)}q0,${-r} ${r},${-r}h${Math.max(0, w - 2 * r)}q${r},0 ${r},${r}v${h - r}z" fill="${fill}" opacity="${x.d === today() ? 1 : 0.82}"/>`;
         }).join('');
 
         const xt = [...new Set([0, Math.floor((len - 1) / 2), len - 1])];
@@ -2548,10 +2617,11 @@
         const svg = host.querySelector('svg');
         svg.addEventListener('pointermove', ev => {
           const rect = svg.getBoundingClientRect();
+          if (!rect.width || !rect.height) return;
           const x = ((ev.clientX - rect.left) * W) / rect.width;
           const idx = Math.max(0, Math.min(len - 1, Math.floor((x - m.l) / bw)));
           const dd = days[idx];
-          setTip(host, `<b>${fmtDay(dd.d)}</b><br>${dd.kcal ? `${fmt(dd.kcal)} kcal · ${fmt(dd.p)}P ${fmt(dd.c)}C ${fmt(dd.f)}F` : 'No meals logged'}`, (m.l + idx * bw + bw / 2) * rect.width / W, Y(Math.max(dd.kcal, t.kcal * 0.35)) * rect.height / H);
+          setTip(host, `<b>${esc(fmtDay(dd.d))}</b><br>${dd.kcal ? `${fmt(dd.kcal)} kcal · ${fmt(dd.p)}P ${fmt(dd.c)}C ${fmt(dd.f)}F` : 'No meals logged'}`, (m.l + idx * bw + bw / 2) * rect.width / W, Y(Math.max(dd.kcal, t.kcal * 0.35)) * rect.height / H);
         });
         svg.addEventListener('pointerleave', () => setTip(host, null));
       }
@@ -2595,7 +2665,11 @@
           [ad ? fmt(ad.tdee) : '—', ad ? `Measured TDEE (${ad.days}d)` : 'Measured TDEE needs 21d data']
         ].map(([b, s]) => `<div class="stat"><b class="num">${b}</b><span>${s}</span></div>`).join('');
 
-        const w14 = allWeights().filter(([d]) => diffDays(d, today()) < 14).length;
+        const tDay = today();
+        const w14 = allWeights().filter(([d]) => {
+          const age = diffDays(d, tDay);
+          return age >= 0 && age < 14;
+        }).length;
         $('checkinReadiness').textContent = `Check-in readiness: ${Math.min(3, w14)}/3 weigh-ins (14d) · ${Math.min(5, i7.days)}/5 logged days (7d). ${checkinDue() ? 'Check-in is ready on Today.' : 'Keep logging to unlock weekly check-in.'}`;
       }
 
@@ -2652,20 +2726,29 @@
           : `Macros equal ${fmt(m)} kcal, matching target.`;
       }
 
+      function syncTargetInputs(t) {
+        $('tK').value = t.kcal;
+        $('tP').value = t.p;
+        $('tF').value = t.f;
+        $('tC').value = t.c;
+      }
+
       function renderTargets() {
         const p = prof();
         const t = p.targets;
         const c = p.calc;
-        if (!document.activeElement || !document.activeElement.closest('#tForm, #cForm')) {
-          $('tK').value = t.kcal;
-          $('tP').value = t.p;
-          $('tF').value = t.f;
-          $('tC').value = t.c;
+        const active = document.activeElement;
+        const editingTarget = active && active.matches('input, select') && active.closest('#tForm');
+        const editingCalc = active && active.matches('input, select') && active.closest('#cForm');
+        if (!editingTarget) {
+          syncTargetInputs(t);
+        }
+        if (!editingCalc) {
           $('cSex').value = c.sex || '';
           $('cAge').value = c.age || '';
           $('cFt').value = c.ft || '';
           $('cIn').value = c.inch || '';
-          $('cW').value = latestWeight();
+          $('cW').value = c.weight || latestWeight();
           $('cAct').value = c.act || '1.55';
           $('cGoal').value = c.goal || 'recomp';
           $('cPro').value = c.pro || 1;
@@ -2675,7 +2758,11 @@
         renderCalcOut();
         const cis = (p.checkins || []).slice().reverse();
         $('ciHist').innerHTML = cis.length
-          ? cis.map(ci => `<li class="${ci.delta > 0 ? 'up' : ci.delta < 0 ? 'down' : ''}"><b>${fmtShort(ci.date)}</b> · ${ci.rate == null ? 'no rate' : (ci.rate > 0 ? '+' : '') + ci.rate + '%/wk'} · strength ${ci.strength} · ${ci.delta ? (ci.delta > 0 ? '+' : '') + ci.delta + ' kcal → ' + fmt(ci.kcal) : 'kept'}<div class="small muted">${esc(ci.note)}</div></li>`).join('')
+          ? cis.map(ci => {
+              const rate = ci.rate == null ? null : r1(num(ci.rate));
+              const delta = r0(num(ci.delta));
+              return `<li class="${delta > 0 ? 'up' : delta < 0 ? 'down' : ''}"><b>${esc(fmtShort(ci.date))}</b> · ${rate == null ? 'no rate' : (rate > 0 ? '+' : '') + rate + '%/wk'} · strength ${esc(ci.strength)} · ${delta ? (delta > 0 ? '+' : '') + delta + ' kcal → ' + fmt(num(ci.kcal)) : 'kept'}<div class="small muted">${esc(ci.note)}</div></li>`;
+            }).join('')
           : '<li class="muted">No weekly check-ins recorded yet.</li>';
       }
 
@@ -2691,9 +2778,9 @@
           list.length
             ? list.map(f => `<tr>
                 <td>${esc(f.name)}</td>
-                <td class="n">${fmt(f.per.kcal)}</td>
-                ${['p', 'c', 'f'].map(k => `<td class="n"><input type="number" min="0" step="0.5" value="${r1(f.per[k])}" data-edit="${esc(f.id)}" data-k="${k}" aria-label="${esc(f.name)} ${k}"></td>`).join('')}
-                <td class="n">${f.uses || 0}×</td>
+                <td class="n">${fmt(num(f.per?.kcal))}</td>
+                ${['p', 'c', 'f'].map(k => `<td class="n"><input type="number" min="0" step="any" value="${r1(num(f.per?.[k]))}" data-edit="${esc(f.id)}" data-k="${k}" aria-label="${esc(f.name)} ${k}"></td>`).join('')}
+                <td class="n">${r0(num(f.uses))}×</td>
                 <td class="n"><button class="x" type="button" data-forget="${esc(f.id)}" aria-label="Remove ${esc(f.name)}">✕</button></td>
               </tr>`).join('')
             : `<tr><td colspan="7" class="muted">${q ? 'No matching foods.' : 'Library is empty.'}</td></tr>`
@@ -2817,9 +2904,31 @@
       }
 
       // ---------- Event Listeners ----------
+      let lastToday = today();
+      function checkDateRollover() {
+        const nowDay = today();
+        if (nowDay === lastToday) return;
+        const prevToday = lastToday;
+        lastToday = nowDay;
+        if (S.date === prevToday) {
+          S.date = nowDay;
+          S.selected.clear();
+          S.sim = { p: 0, c: 0, f: 0 };
+        }
+        if ($('wDate') && (!$('wDate').value || $('wDate').value === prevToday)) {
+          $('wDate').value = nowDay;
+        }
+        renderAll();
+      }
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') checkDateRollover();
+      });
+      window.addEventListener('focus', checkDateRollover);
+
       function go(d) {
         S.date = d;
         S.selected.clear();
+        S.sim = { p: 0, c: 0, f: 0 };
         renderAll();
       }
 
@@ -2834,6 +2943,8 @@
         } else {
           document.documentElement.removeAttribute('data-theme');
         }
+        const metaTheme = document.querySelector('meta[name="theme-color"]');
+        if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#09090b' : '#f3f4f6');
         lsSet(THEME_KEY, theme);
       }
 
@@ -2961,18 +3072,25 @@
         const entries = (d.entries || []).slice();
 
         if (t.dataset.done) {
-          saveDay(S.date, { ...d, done: { ...(d.done || {}), [t.dataset.done]: !(d.done || {})[t.dataset.done] } });
+          const mealId = t.dataset.done;
+          saveDay(S.date, { ...d, done: { ...(d.done || {}), [mealId]: !(d.done || {})[mealId] } });
           renderAll();
+          $('mealLog').querySelector(`[data-done="${cssEsc(mealId)}"]`)?.focus();
         } else if (t.dataset.sel) {
-          S.selected.has(t.dataset.sel) ? S.selected.delete(t.dataset.sel) : S.selected.add(t.dataset.sel);
+          const selId = t.dataset.sel;
+          S.selected.has(selId) ? S.selected.delete(selId) : S.selected.add(selId);
           renderLog();
           renderSelBar();
+          $('mealLog').querySelector(`[data-sel="${cssEsc(selId)}"]`)?.focus();
         } else if (t.dataset.serv) {
-          const idx = entries.findIndex(x => x.id === t.dataset.serv);
+          const servId = t.dataset.serv;
+          const byVal = t.dataset.by;
+          const idx = entries.findIndex(x => x.id === servId);
           if (idx < 0) return;
-          entries[idx] = { ...entries[idx], servings: Math.max(0.25, r1(entries[idx].servings + num(t.dataset.by))) };
+          entries[idx] = { ...entries[idx], servings: Math.max(0.25, r2(entries[idx].servings + num(byVal))) };
           saveDay(S.date, { ...d, entries });
           renderAll();
+          $('mealLog').querySelector(`[data-serv="${cssEsc(servId)}"][data-by="${cssEsc(byVal)}"]`)?.focus();
         } else if (t.dataset.del) {
           const targetDate = S.date;
           const gone = entries.find(x => x.id === t.dataset.del);
@@ -2983,7 +3101,8 @@
           if (gone) {
             toast(`Removed ${gone.name}.`, () => {
               const curDay = day(targetDate);
-              saveDay(targetDate, { ...curDay, entries: [...(curDay.entries || []), gone] });
+              const restored = { ...gone, id: uid(), u: new Date().toISOString() };
+              saveDay(targetDate, { ...curDay, entries: [...(curDay.entries || []), restored] });
               renderAll();
             });
           }
@@ -3099,7 +3218,9 @@
       });
 
       $('tReset').onclick = () => {
-        Store.put('meta', 'profile', { ...structuredClone(prof()), targets: { ...PLAN } });
+        const nextTargets = { ...PLAN };
+        Store.put('meta', 'profile', { ...structuredClone(prof()), targets: nextTargets });
+        syncTargetInputs(nextTargets);
         toast('Reset targets to recomp baseline (2,600 kcal · 215P · 255C · 80F).');
         renderAll();
       };
@@ -3114,7 +3235,9 @@
       $('applyCalc').onclick = () => {
         const r = calc();
         if (!r) return;
-        Store.put('meta', 'profile', { ...structuredClone(prof()), targets: { kcal: r.kcal, p: r.p, f: r.f, c: r.c } });
+        const nextTargets = { kcal: r.kcal, p: r.p, f: r.f, c: r.c };
+        Store.put('meta', 'profile', { ...structuredClone(prof()), targets: nextTargets });
+        syncTargetInputs(nextTargets);
         toast(`Applied targets: ${fmt(r.kcal)} kcal · ${r.p}P · ${r.c}C · ${r.f}F.`);
         renderAll();
       };
@@ -3126,9 +3249,33 @@
         a.href = url;
         a.download = `recomp-log-${today()}.json`;
         a.click();
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
         toast('Exported JSON backup.');
       };
+
+      $('importJsonBtn').onclick = () => $('importJsonInput').click();
+
+      function validateBackup(parsed) {
+        if (!isPlainObj(parsed)) throw new Error('Backup must be a JSON object.');
+        const hasExpected = ['days', 'foods', 'weights', 'profile'].some(k => k in parsed);
+        if (!hasExpected) throw new Error('Backup is missing expected Macro Log fields (days, foods, weights, or profile).');
+        for (const k of ['days', 'foods', 'weights', 'profile', 'meta']) {
+          if (k in parsed && parsed[k] !== undefined && !isPlainObj(parsed[k])) {
+            throw new Error(`Invalid "${k}" section in backup.`);
+          }
+        }
+        if (parsed.days) {
+          for (const [d, v] of Object.entries(parsed.days)) {
+            if (!isPlainObj(v) || ('entries' in v && !Array.isArray(v.entries))) {
+              throw new Error(`Invalid day record "${d}" in backup.`);
+            }
+          }
+        }
+        if (parsed.profile) {
+          if ('targets' in parsed.profile && !isPlainObj(parsed.profile.targets)) throw new Error('Invalid profile.targets in backup.');
+          if ('checkins' in parsed.profile && !Array.isArray(parsed.profile.checkins)) throw new Error('Invalid profile.checkins in backup.');
+        }
+      }
 
       $('importJsonInput').addEventListener('change', e => {
         const file = e.target.files?.[0];
@@ -3137,8 +3284,9 @@
         reader.onload = () => {
           try {
             const parsed = JSON.parse(String(reader.result || '{}'));
-            if (typeof parsed !== 'object' || parsed === null) throw new Error('Invalid backup format.');
+            validateBackup(parsed);
             Store.replaceAll(parsed);
+            if (window.MacroSync) MacroSync.changed();
             toast('Imported JSON backup.');
             renderAll();
           } catch (err) {
