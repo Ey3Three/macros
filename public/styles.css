@@ -298,6 +298,70 @@ h1, h2, h3 {
   background: var(--red);
 }
 
+.sync-btn {
+  padding: 5px 12px;
+  font-size: 12px;
+  border-radius: 999px;
+  letter-spacing: 0.02em;
+}
+
+.sync-btn.syncing {
+  border-color: var(--red);
+  background: var(--red);
+  color: #ffffff;
+}
+
+.sync-bar {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--red);
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 8px;
+}
+
+.sync-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sync-bar-err {
+  color: var(--red-strong);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.sync-bar-hint {
+  font-size: 13px;
+  color: var(--ink-2);
+  margin: 0;
+}
+
+.sync-bar-hint a {
+  color: var(--red);
+  font-weight: 600;
+}
+
+.sync-bar-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.sync-bar-row input[type="password"] {
+  flex: 1 1 220px;
+  max-width: 340px;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+
 .banner-err {
   margin-top: 12px;
   padding: 10px 14px;

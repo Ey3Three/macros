@@ -1,5 +1,5 @@
 // Offline shell: the page loads from cache, then updates in the background. GitHub calls always go to the network.
-const CACHE = 'macros-v3';
+const CACHE = 'macros-v4';
 const SHELL = [
   './',
   './index.html',

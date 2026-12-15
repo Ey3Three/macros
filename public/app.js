@@ -1694,7 +1694,8 @@
     MacroSync.ensure(Store.data);
     MacroSync.start({
       data: () => Store.data,
-      apply: (merged) => { Store.replaceAll(merged); renderAll(); }
+      apply: (merged) => { Store.replaceAll(merged); renderAll(); },
+      toast,
     });
   }
 })();

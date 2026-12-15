@@ -6,14 +6,21 @@ import vm from 'node:vm';
 globalThis.window = globalThis;
 globalThis.document = { addEventListener() {}, getElementById() { return null; } };
 vm.runInThisContext(readFileSync(new URL('../public/sync.js', import.meta.url), 'utf8'));
-const { SyncError, ensure, merge, dayChanged, tomb, touch, canonical, sameData, gh, readGist, syncNow, changed, start } = globalThis.MacroSync;
+const {
+  SyncError, ensure, merge, dayChanged, tomb, touch, canonical, sameData, gh, readGist,
+  readActionsToken, saveActionsToken, runNotionSync, syncWithNotion,
+  syncNow, changed, start,
+} = globalThis.MacroSync;
 
 const {
   collectLiveEntries,
   shouldTrashEntry,
   reconcileStaleLinks,
+  reconcileNotionDeletedEntries,
+  reconcileNotionDeletedKeyed,
   resolveFoodSpec,
   diffFoodEdit,
+  diffEntryEdit,
   diffWeightEdit,
   detectTitleProp,
 } = await import('../scripts/notion-sync.mjs');
@@ -717,4 +724,263 @@ test('public/index.html has zero inline scripts, external static assets, and str
   assert.ok(scriptSrcMatch, 'CSP must define script-src');
   assert.equal(scriptSrcMatch[1].trim(), "'self'");
   assert.match(csp, /object-src\s+'none'/i);
+  assert.match(html, /id="syncBtn"/);
+  assert.match(html, /id="notionSyncBar"/);
+});
+
+test('notion-sync diffEntryEdit handles Notion edits (servings/date/food), local edits, and identical rows', () => {
+  const syncedAt = '2026-12-10T10:00:00.000Z';
+  const baseEntry = {
+    id: 'e1',
+    meal: 'lunch',
+    name: 'Chicken breast',
+    servings: 1,
+    per: { p: 52, c: 0, f: 6, kcal: 262 },
+    u: '2026-12-10T09:00:00.000Z',
+  };
+  const notionSame = {
+    pid: 'p1',
+    d: '2026-12-10',
+    foodPid: 'f1',
+    food: { id: 'chicken-breast', name: 'Chicken breast', per: { p: 52, c: 0, f: 6, kcal: 262 } },
+    servings: 1,
+    lastEdited: '2026-12-10T09:00:00.000Z',
+  };
+
+  // Identical -> null
+  assert.equal(diffEntryEdit(baseEntry, '2026-12-10', notionSame, 1, syncedAt), null);
+
+  // Quick-add with macro-qualified Notion food name & identical macros/servings/date -> null
+  const quickEntry = {
+    id: 'q1',
+    meal: 'snacks',
+    name: 'Quick add',
+    servings: 1,
+    quick: true,
+    per: { p: 30, c: 20, f: 5, kcal: 245 },
+    u: '2026-12-10T09:00:00.000Z',
+  };
+  const quickNotion = {
+    pid: 'pq1',
+    d: '2026-12-10',
+    foodPid: 'fq1',
+    food: { id: 'quick-add-30p-20c-5f', name: 'Quick add (30P/20C/5F)', per: { p: 30, c: 20, f: 5, kcal: 245 } },
+    servings: 1,
+    lastEdited: '2026-12-10T09:00:00.000Z',
+  };
+  assert.equal(diffEntryEdit(quickEntry, '2026-12-10', quickNotion, 1, syncedAt), null);
+
+  // Notion servings edit newer than local and syncedAt -> toLocal
+  const notionServingsEdit = { ...notionSame, servings: 2.5, lastEdited: '2026-12-10T11:00:00.000Z' };
+  assert.deepEqual(diffEntryEdit(baseEntry, '2026-12-10', notionServingsEdit, 1, syncedAt), {
+    direction: 'toLocal',
+    date: '2026-12-10',
+    servings: 2.5,
+    name: 'Chicken breast',
+    per: { p: 52, c: 0, f: 6, kcal: 262 },
+    u: '2026-12-10T11:00:00.000Z',
+  });
+
+  // Notion date & food change -> toLocal
+  const notionDateFoodEdit = {
+    ...notionSame,
+    d: '2026-12-11',
+    food: { id: 'wild-salmon', name: 'Wild salmon', per: { p: 32, c: 0, f: 14, kcal: 254 } },
+    lastEdited: '2026-12-10T11:15:00.000Z',
+  };
+  assert.deepEqual(diffEntryEdit(baseEntry, '2026-12-10', notionDateFoodEdit, 1, syncedAt), {
+    direction: 'toLocal',
+    date: '2026-12-11',
+    servings: 1,
+    name: 'Wild salmon',
+    per: { p: 32, c: 0, f: 14, kcal: 254 },
+    u: '2026-12-10T11:15:00.000Z',
+  });
+
+  // Local servings unchanged since last sync & not edited after syncedAt -> still pulls Notion diff toLocal
+  const notionOlderStampDiff = { ...notionSame, servings: 1.5, lastEdited: '2026-12-10T08:30:00.000Z' };
+  assert.equal(diffEntryEdit(baseEntry, '2026-12-10', notionOlderStampDiff, 1, syncedAt)?.direction, 'toLocal');
+
+  // Local edit after syncedAt & newer than Notion -> toNotion
+  const localEdited = { ...baseEntry, servings: 2, u: '2026-12-10T12:00:00.000Z' };
+  assert.deepEqual(diffEntryEdit(localEdited, '2026-12-10', notionSame, 1, syncedAt), {
+    direction: 'toNotion',
+    servings: 2,
+    date: '2026-12-10',
+    name: 'Chicken breast',
+    per: { p: 52, c: 0, f: 6, kcal: 262 },
+  });
+});
+
+test('notion-sync diffFoodEdit detects food renames when Notion is newer', () => {
+  const syncedAt = '2026-12-10T10:00:00.000Z';
+  const edit = diffFoodEdit(
+    { name: 'Chicken', per: { p: 52, c: 0, f: 6 } },
+    '2026-12-10T09:00:00.000Z',
+    { name: 'Grilled Chicken', per: { p: 52, c: 0, f: 6, kcal: 262 }, lastEdited: '2026-12-10T11:00:00.000Z' },
+    syncedAt,
+  );
+  assert.deepEqual(edit, {
+    direction: 'toLocal',
+    per: { p: 52, c: 0, f: 6, kcal: 262 },
+    name: 'Grilled Chicken',
+  });
+});
+
+test('notion-sync reconcileNotionDeletedEntries deletes trashed Notion rows locally and preserves newer local edits', () => {
+  const data = base();
+  data.meta.notionSyncedAt = '2026-12-10T10:00:00.000Z';
+  data.days['2026-12-10'] = {
+    date: '2026-12-10',
+    entries: [
+      entry('keep-active', '2026-12-10T09:00:00.000Z', 1),
+      entry('trashed-in-notion', '2026-12-10T09:00:00.000Z', 1),
+      entry('edited-locally-after-sync', '2026-12-10T11:00:00.000Z', 2),
+    ],
+    done: {},
+  };
+  data.meta.notion.entries = {
+    'keep-active': 'aaa-111',
+    'trashed-in-notion': 'bbb-222',
+    'edited-locally-after-sync': 'ccc-333',
+  };
+  data.meta.notion.entrySv = {
+    'keep-active': 1,
+    'trashed-in-notion': 1,
+    'edited-locally-after-sync': 1,
+  };
+
+  const nowIso = '2026-12-10T12:00:00.000Z';
+  const res = reconcileNotionDeletedEntries(data, new Set(['aaa111']), nowIso);
+
+  assert.deepEqual(res, { deleted: 1, pruned: 1 });
+  assert.deepEqual(
+    data.days['2026-12-10'].entries.map((e) => e.id).sort(),
+    ['edited-locally-after-sync', 'keep-active'],
+  );
+  assert.equal(data.meta.deleted.entries['trashed-in-notion'], nowIso);
+  assert.equal(data.meta.deleted.entries['edited-locally-after-sync'], undefined);
+  assert.deepEqual(data.meta.notion.entries, { 'keep-active': 'aaa-111' });
+  assert.deepEqual(data.meta.notion.entrySv, { 'keep-active': 1 });
+});
+
+test('notion-sync reconcileNotionDeletedKeyed deletes trashed Notion weights/foods locally and preserves newer local edits', () => {
+  const data = base();
+  data.meta.notionSyncedAt = '2026-12-10T10:00:00.000Z';
+  const nowIso = '2026-12-10T12:00:00.000Z';
+
+  // Weights
+  data.weights = {
+    '2026-12-08': { lb: 219.0 },
+    '2026-12-09': { lb: 218.5 },
+    '2026-12-10': { lb: 218.0 },
+  };
+  data.meta.stamp.weights = {
+    '2026-12-08': '2026-12-08T08:00:00.000Z',
+    '2026-12-09': '2026-12-09T08:00:00.000Z',
+    '2026-12-10': '2026-12-10T11:30:00.000Z',
+  };
+  data.meta.notion.weights = {
+    '2026-12-08': 'w1',
+    '2026-12-09': 'w2',
+    '2026-12-10': 'w3',
+  };
+
+  const wRes = reconcileNotionDeletedKeyed(data, 'weights', new Set(['w1']), nowIso);
+  assert.deepEqual(wRes, { deleted: 1, pruned: 1 });
+  assert.deepEqual(Object.keys(data.weights).sort(), ['2026-12-08', '2026-12-10']);
+  assert.equal(data.meta.deleted.weights['2026-12-09'], nowIso);
+  assert.equal(data.meta.deleted.weights['2026-12-10'], undefined);
+  assert.deepEqual(data.meta.notion.weights, { '2026-12-08': 'w1' });
+
+  // Foods
+  data.foods = {
+    oats: { name: 'Oats', per: { p: 10, c: 54, f: 6, kcal: 310 } },
+    rice: { name: 'Rice', per: { p: 4, c: 45, f: 0, kcal: 196 } },
+    eggs: { name: 'Eggs', per: { p: 12, c: 1, f: 10, kcal: 142 } },
+  };
+  data.meta.stamp.foods = {
+    oats: '2026-12-09T08:00:00.000Z',
+    rice: '2026-12-09T08:00:00.000Z',
+    eggs: '2026-12-10T11:45:00.000Z',
+  };
+  data.meta.notion.foods = { oats: 'f1', rice: 'f2', eggs: 'f3' };
+
+  const fRes = reconcileNotionDeletedKeyed(data, 'foods', new Set(['f1']), nowIso);
+  assert.deepEqual(fRes, { deleted: 1, pruned: 1 });
+  assert.deepEqual(Object.keys(data.foods).sort(), ['eggs', 'oats']);
+  assert.equal(data.meta.deleted.foods.rice, nowIso);
+  assert.equal(data.meta.deleted.foods.eggs, undefined);
+  assert.deepEqual(data.meta.notion.foods, { oats: 'f1' });
+});
+
+test('runNotionSync records prior run ID before dispatch, polls until completion, and surfaces clear 403/404 scope errors', async () => {
+  const origFetch = globalThis.fetch;
+  const origLS = globalThis.localStorage;
+  const ls = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (ls.has(k) ? ls.get(k) : null),
+    setItem: (k, v) => { ls.set(k, String(v)); },
+    removeItem: (k) => { ls.delete(k); },
+  };
+
+  try {
+    // Token fallback & shared save
+    ls.set('focus.actions.v1', 'tok-from-focus');
+    assert.equal(readActionsToken(), 'tok-from-focus');
+    ls.set('ey3three.actions.v1', 'tok-shared');
+    assert.equal(readActionsToken(), 'tok-shared');
+    saveActionsToken('tok-macros');
+    assert.equal(ls.get('macros.actions.v1'), 'tok-macros');
+    assert.equal(ls.get('ey3three.actions.v1'), 'tok-macros');
+    assert.equal(readActionsToken(), 'tok-macros');
+
+    // Happy path: GET prev runs -> POST dispatch -> poll in_progress -> poll completed/success
+    const trace = [];
+    let pollCount = 0;
+    const statuses = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const method = (init.method || 'GET').toUpperCase();
+      trace.push({ method, url: String(url), body: init.body });
+      if (method === 'GET' && String(url).includes('/runs?event=workflow_dispatch')) {
+        pollCount++;
+        if (pollCount === 1) {
+          return { ok: true, status: 200, json: async () => ({ workflow_runs: [{ id: 500, status: 'completed', conclusion: 'success' }] }) };
+        }
+        if (pollCount === 2) {
+          return { ok: true, status: 200, json: async () => ({ workflow_runs: [{ id: 501, status: 'in_progress', conclusion: null }, { id: 500, status: 'completed', conclusion: 'success' }] }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ workflow_runs: [{ id: 501, status: 'completed', conclusion: 'success' }, { id: 500, status: 'completed', conclusion: 'success' }] }) };
+      }
+      if (method === 'POST' && String(url).endsWith('/notion-sync.yml/dispatches')) {
+        return { ok: true, status: 204, json: async () => { throw new Error('no body on 204'); } };
+      }
+      throw new Error('Unexpected request: ' + method + ' ' + url);
+    };
+
+    const ok = await runNotionSync('tok-macros', (s) => statuses.push(s), { pollIntervalMs: 1, timeoutMs: 2000 });
+    assert.equal(ok, true);
+    assert.equal(trace[0].method, 'GET');
+    assert.equal(trace[1].method, 'POST');
+    assert.equal(trace[1].body, JSON.stringify({ ref: 'main' }));
+    assert.equal(trace[2].method, 'GET');
+    assert.equal(trace[3].method, 'GET');
+    assert.ok(statuses.length >= 1);
+
+    // 403 and 404 surface clear scope SyncError
+    for (const status of [403, 404]) {
+      globalThis.fetch = async () => ({ ok: false, status, json: async () => ({}) });
+      await assert.rejects(
+        () => runNotionSync('bad-scope-tok', null, { pollIntervalMs: 1, timeoutMs: 500 }),
+        (err) =>
+          err instanceof SyncError &&
+          err.status === status &&
+          /Actions: Read and write/i.test(err.message) &&
+          /Ey3Three\/macros/.test(err.message),
+      );
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.localStorage = origLS;
+  }
 });

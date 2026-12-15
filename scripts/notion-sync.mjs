@@ -25,8 +25,30 @@ const NOTION_TOKEN = process.env.NOTION_TOKEN || '';
 const GIST_TOKEN = process.env.GIST_TOKEN || '';
 const plain = (id) => String(id || '').replace(/-/g, '');
 const slug = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'food';
-const r1 = (n) => Math.round(n * 10) / 10;
-const counts = { foodsIn: 0, foodsOut: 0, foodsUpdated: 0, weightsIn: 0, weightsOut: 0, weightsUpdated: 0, entriesIn: 0, entriesOut: 0, servingsUpdated: 0, trashed: 0 };
+const r1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const later = (a, b) => (a || '') > (b || '');
+const nextIsoAfter = (candidate, floor) => {
+  if (candidate && later(candidate, floor)) return candidate;
+  const nowStr = new Date().toISOString();
+  if (later(nowStr, floor)) return nowStr;
+  const floorMs = Date.parse(floor);
+  return new Date((Number.isFinite(floorMs) ? floorMs : Date.now()) + 1).toISOString();
+};
+const counts = {
+  foodsIn: 0,
+  foodsOut: 0,
+  foodsUpdated: 0,
+  weightsIn: 0,
+  weightsOut: 0,
+  weightsUpdated: 0,
+  entriesIn: 0,
+  entriesOut: 0,
+  entriesUpdatedFromNotion: 0,
+  servingsUpdated: 0,
+  trashed: 0,
+  deletedFromNotion: 0,
+};
 
 export function collectLiveEntries(days) {
   const live = new Map();
@@ -61,6 +83,73 @@ export function reconcileStaleLinks(linkMap, activePageIds, secondaryMap) {
   return pruned;
 }
 
+export function reconcileNotionDeletedEntries(data, activeLogPids, nowIso = new Date().toISOString()) {
+  ensure(data);
+  const N = data.meta.notion;
+  const D = data.meta.deleted;
+  const syncedAt = data.meta.notionSyncedAt || '';
+  const liveEntries = collectLiveEntries(data.days);
+  let deleted = 0;
+  let pruned = 0;
+
+  for (const [eid, pid] of Object.entries(N.entries || {})) {
+    if (activeLogPids.has(plain(pid))) continue;
+    const liveU = liveEntries.get(eid) || '';
+    if (!(liveU > syncedAt)) {
+      let removedAny = false;
+      for (const [d, day] of Object.entries(data.days || {})) {
+        const list = day?.entries;
+        if (!Array.isArray(list) || !list.length) continue;
+        const nextList = list.filter((e) => e && e.id !== eid);
+        if (nextList.length !== list.length) {
+          day.entries = nextList;
+          data.meta.stamp.days[d] = nowIso;
+          removedAny = true;
+        }
+      }
+      if (removedAny || !liveEntries.has(eid)) {
+        D.entries[eid] = nowIso;
+      }
+      if (removedAny) deleted++;
+      delete N.entries[eid];
+      delete N.entrySv[eid];
+    } else {
+      delete N.entries[eid];
+      delete N.entrySv[eid];
+      pruned++;
+    }
+  }
+  return { deleted, pruned };
+}
+
+export function reconcileNotionDeletedKeyed(data, coll, activePids, nowIso = new Date().toISOString()) {
+  ensure(data);
+  const N = data.meta.notion[coll] || {};
+  const D = data.meta.deleted[coll] || {};
+  const stamps = data.meta.stamp[coll] || {};
+  const store = (data[coll] = data[coll] || {});
+  const syncedAt = data.meta.notionSyncedAt || '';
+  let deleted = 0;
+  let pruned = 0;
+
+  for (const [k, pid] of Object.entries(N)) {
+    if (activePids.has(plain(pid))) continue;
+    const localStamp = stamps[k] || '';
+    if (!(localStamp > syncedAt)) {
+      if (k in store) {
+        delete store[k];
+        deleted++;
+      }
+      D[k] = nowIso;
+      delete N[k];
+    } else {
+      delete N[k];
+      pruned++;
+    }
+  }
+  return { deleted, pruned };
+}
+
 export function resolveFoodSpec(name, per, isQuick, knownFoods) {
   const baseId = slug(name);
   const p1 = r1(per?.p || 0);
@@ -91,21 +180,82 @@ export function diffFoodEdit(localFood, localStamp, notionFood, notionSyncedAt) 
   const np = r1(notionFood.per?.p || 0);
   const nc = r1(notionFood.per?.c || 0);
   const nf = r1(notionFood.per?.f || 0);
-  if (lp === np && lc === nc && lf === nf) return null;
+  const macrosSame = lp === np && lc === nc && lf === nf;
+  const nameChanged = !!(notionFood.name && localFood.name !== undefined && notionFood.name !== localFood.name);
+  if (macrosSame && !nameChanged) return null;
   const localEdited = localStamp || '';
   const notionEdited = notionFood.lastEdited || '';
-  if (notionEdited && notionEdited > localEdited && (!notionSyncedAt || notionEdited > notionSyncedAt)) {
+  const toLocalRes = () => {
     const kcal = notionFood.per?.kcal || Math.round(np * 4 + nc * 4 + nf * 9);
-    return { direction: 'toLocal', per: { p: np, c: nc, f: nf, kcal } };
+    const out = { direction: 'toLocal', per: { p: np, c: nc, f: nf, kcal } };
+    if (nameChanged) out.name = notionFood.name;
+    return out;
+  };
+  const toNotionRes = () => {
+    const out = { direction: 'toNotion', per: { p: lp, c: lc, f: lf } };
+    if (nameChanged && localFood.name) out.name = localFood.name;
+    return out;
+  };
+  if (notionEdited && notionEdited > localEdited && (!notionSyncedAt || notionEdited > notionSyncedAt)) {
+    return toLocalRes();
   }
   if (localEdited && (!notionSyncedAt || localEdited > notionSyncedAt || !notionEdited || localEdited > notionEdited)) {
-    return { direction: 'toNotion', per: { p: lp, c: lc, f: lf } };
+    return toNotionRes();
   }
   if (notionEdited && (!localEdited || notionEdited > localEdited)) {
-    const kcal = notionFood.per?.kcal || Math.round(np * 4 + nc * 4 + nf * 9);
-    return { direction: 'toLocal', per: { p: np, c: nc, f: nf, kcal } };
+    return toLocalRes();
   }
   return null;
+}
+
+export function diffEntryEdit(localEntry, localDate, notionEntry, lastSyncedServings, notionSyncedAt) {
+  if (!localEntry || !notionEntry || !notionEntry.food) return null;
+  const lDate = localDate || '';
+  const nDate = notionEntry.d || '';
+  const lSv = r2(localEntry.servings || 1);
+  const nSv = r2(notionEntry.servings || 1);
+  const lFoodId = slug(localEntry.name || '');
+  const nFoodId = notionEntry.food.id || slug(notionEntry.food.name || '');
+  const lp = r1(localEntry.per?.p || 0);
+  const lc = r1(localEntry.per?.c || 0);
+  const lf = r1(localEntry.per?.f || 0);
+  const np = r1(notionEntry.food.per?.p || 0);
+  const nc = r1(notionEntry.food.per?.c || 0);
+  const nf = r1(notionEntry.food.per?.f || 0);
+  const lQuickId = slug(`${localEntry.name || ''} (${lp}P/${lc}C/${lf}F)`);
+  const sameFood = nFoodId === lFoodId || (!!localEntry.quick && nFoodId === lQuickId);
+  if (lDate === nDate && lSv === nSv && sameFood && lp === np && lc === nc && lf === nf) {
+    return null;
+  }
+
+  const localU = localEntry.u || '';
+  const notionEdited = notionEntry.lastEdited || '';
+  const syncedAt = notionSyncedAt || '';
+  const notionNewer = !!(notionEdited && later(notionEdited, localU) && (!syncedAt || later(notionEdited, syncedAt)));
+  const localUnchangedSinceSync =
+    lastSyncedServings != null &&
+    r2(lastSyncedServings) === lSv &&
+    !(localU > syncedAt);
+
+  if (notionNewer || localUnchangedSinceSync) {
+    const kcal = notionEntry.food.per?.kcal || Math.round(np * 4 + nc * 4 + nf * 9);
+    return {
+      direction: 'toLocal',
+      date: nDate,
+      servings: nSv,
+      name: notionEntry.food.name,
+      per: { p: np, c: nc, f: nf, kcal },
+      u: notionEdited,
+    };
+  }
+  const lKcal = localEntry.per?.kcal || Math.round(lp * 4 + lc * 4 + lf * 9);
+  return {
+    direction: 'toNotion',
+    servings: lSv,
+    date: lDate,
+    name: localEntry.name,
+    per: { p: lp, c: lc, f: lf, kcal: lKcal },
+  };
 }
 
 export function diffWeightEdit(localWeight, localStamp, notionWeight, notionSyncedAt) {
@@ -239,10 +389,15 @@ async function main() {
   data.days = data.days || {}; data.foods = data.foods || {}; data.weights = data.weights || {};
   const N = data.meta.notion;
   const D = data.meta.deleted;
+  const runNow = new Date().toISOString();
+  let maxWriteTime = '';
+  const noteWriteTime = (t) => { if (t && later(t, maxWriteTime)) maxWriteTime = t; };
 
   // ----- Food Database -----
   const foodPages = await queryAll(FOODS_DS);
-  reconcileStaleLinks(N.foods, new Set(foodPages.map((p) => plain(p.id))));
+  const activeFoodPids = new Set(foodPages.map((p) => plain(p.id)));
+  counts.deletedFromNotion += reconcileNotionDeletedKeyed(data, 'foods', activeFoodPids, runNow).deleted;
+  const mappedFoodPids = new Set(Object.values(N.foods).map(plain));
   const foodById = new Map();
   const foodMacrosBySlug = new Map();
   for (const p of foodPages) {
@@ -254,6 +409,7 @@ async function main() {
     per.kcal = num(p, 'Calories') || Math.round(per.p * 4 + per.c * 4 + per.f * 9);
     foodById.set(pid, { id, name, per, lastEdited: p.last_edited_time });
     if (!foodMacrosBySlug.has(id)) foodMacrosBySlug.set(id, per);
+    if (mappedFoodPids.has(pid)) continue;
     if (!N.foods[id]) N.foods[id] = pid;
     if (!data.foods[id] && !D.foods[id]) {
       data.foods[id] = { name, per, uses: 0, notion: true };
@@ -268,10 +424,19 @@ async function main() {
     const c1 = r1(per?.c || 0);
     const f1 = r1(per?.f || 0);
     const page = await create(FOODS_DS, { Title: titleProp(spec.name), 'Food Name': rt(spec.name), 'Protein (g)': { number: p1 }, 'Carbs (g)': { number: c1 }, 'Fat (g)': { number: f1 } });
-    N.foods[spec.id] = plain(page.id);
-    foodMacrosBySlug.set(spec.id, { p: p1, c: c1, f: f1 });
+    const pid = plain(page.id);
+    N.foods[spec.id] = pid;
+    const foodPer = { p: p1, c: c1, f: f1, kcal: Math.round(p1 * 4 + c1 * 4 + f1 * 9) };
+    foodMacrosBySlug.set(spec.id, foodPer);
+    foodById.set(pid, { id: spec.id, name: spec.name, per: foodPer, lastEdited: page.last_edited_time || '' });
+    if (page?.last_edited_time) {
+      noteWriteTime(page.last_edited_time);
+      if (data.foods[spec.id] && later(page.last_edited_time, data.meta.stamp.foods[spec.id])) {
+        data.meta.stamp.foods[spec.id] = page.last_edited_time;
+      }
+    }
     counts.foodsOut++;
-    return N.foods[spec.id];
+    return pid;
   };
   // Foods you added or edited in the app (they carry a change stamp); the app's sample foods stay out.
   for (const [id, f] of Object.entries(data.foods)) {
@@ -280,19 +445,28 @@ async function main() {
       const edit = diffFoodEdit(f, data.meta.stamp.foods[id], nf, data.meta.notionSyncedAt);
       if (edit?.direction === 'toNotion') {
         if (!DRY) {
-          await notion(`/pages/${N.foods[id]}`, 'PATCH', {
-            properties: {
-              'Protein (g)': { number: edit.per.p },
-              'Carbs (g)': { number: edit.per.c },
-              'Fat (g)': { number: edit.per.f },
-            },
-          });
+          const props = {
+            'Protein (g)': { number: edit.per.p },
+            'Carbs (g)': { number: edit.per.c },
+            'Fat (g)': { number: edit.per.f },
+          };
+          if (edit.name) {
+            props.Title = titleProp(edit.name);
+            props['Food Name'] = rt(edit.name);
+          }
+          const res = await notion(`/pages/${N.foods[id]}`, 'PATCH', { properties: props });
+          if (res?.last_edited_time) {
+            noteWriteTime(res.last_edited_time);
+            if (later(res.last_edited_time, data.meta.stamp.foods[id])) {
+              data.meta.stamp.foods[id] = res.last_edited_time;
+            }
+          }
         }
         foodMacrosBySlug.set(id, edit.per);
         counts.foodsUpdated++;
       } else if (edit?.direction === 'toLocal') {
-        data.foods[id] = { ...f, per: edit.per };
-        data.meta.stamp.foods[id] = nf.lastEdited;
+        data.foods[id] = { ...f, per: edit.per, ...(edit.name ? { name: edit.name } : {}) };
+        data.meta.stamp.foods[id] = nextIsoAfter(nf.lastEdited, data.meta.stamp.foods[id] || '');
         counts.foodsIn++;
       }
     } else if (data.meta.stamp.foods[id]) {
@@ -302,8 +476,9 @@ async function main() {
 
   // ----- Body Metrics -----
   const bodyPages = await queryAll(BODY_DS);
-  reconcileStaleLinks(N.weights, new Set(bodyPages.map((p) => plain(p.id))));
-  const mappedWeights = new Set(Object.values(N.weights));
+  const activeBodyPids = new Set(bodyPages.map((p) => plain(p.id)));
+  counts.deletedFromNotion += reconcileNotionDeletedKeyed(data, 'weights', activeBodyPids, runNow).deleted;
+  const mappedWeights = new Set(Object.values(N.weights).map(plain));
   const bodyByPid = new Map();
   for (const p of bodyPages) {
     const pid = plain(p.id);
@@ -326,14 +501,20 @@ async function main() {
       const edit = diffWeightEdit(w, data.meta.stamp.weights[d], nw, data.meta.notionSyncedAt);
       if (edit?.direction === 'toNotion') {
         if (!DRY) {
-          await notion(`/pages/${N.weights[d]}`, 'PATCH', {
+          const res = await notion(`/pages/${N.weights[d]}`, 'PATCH', {
             properties: { 'Body Weight (lb)': { number: edit.lb } },
           });
+          if (res?.last_edited_time) {
+            noteWriteTime(res.last_edited_time);
+            if (later(res.last_edited_time, data.meta.stamp.weights[d])) {
+              data.meta.stamp.weights[d] = res.last_edited_time;
+            }
+          }
         }
         counts.weightsUpdated++;
       } else if (edit?.direction === 'toLocal') {
         data.weights[d] = { lb: edit.lb };
-        data.meta.stamp.weights[d] = nw.lastEdited;
+        data.meta.stamp.weights[d] = nextIsoAfter(nw.lastEdited, data.meta.stamp.weights[d] || '');
         counts.weightsIn++;
       }
       continue;
@@ -341,6 +522,12 @@ async function main() {
     const lb = typeof w === 'number' ? w : w.lb;
     const page = await create(BODY_DS, { Title: titleProp(`Weigh-in ${d}`), Date: { date: { start: d } }, 'Body Weight (lb)': { number: lb } });
     N.weights[d] = plain(page.id);
+    if (page?.last_edited_time) {
+      noteWriteTime(page.last_edited_time);
+      if (later(page.last_edited_time, data.meta.stamp.weights[d])) {
+        data.meta.stamp.weights[d] = page.last_edited_time;
+      }
+    }
     counts.weightsOut++;
   }
   for (const d of Object.keys(D.weights)) {
@@ -350,44 +537,122 @@ async function main() {
   // ----- Daily Food Log -----
   const logPages = await queryAll(LOG_DS);
   const logTitleProp = detectTitleProp(logPages, '');
-  reconcileStaleLinks(N.entries, new Set(logPages.map((p) => plain(p.id))), N.entrySv);
+  const activeLogPids = new Set(logPages.map((p) => plain(p.id)));
+  counts.deletedFromNotion += reconcileNotionDeletedEntries(data, activeLogPids, runNow).deleted;
   const liveEntries = collectLiveEntries(data.days);
-  const knownEntryPages = new Set(Object.values(N.entries));
+  const knownEntryPages = new Set(Object.values(N.entries).map(plain));
+  const logPageByPid = new Map();
   for (const p of logPages) {
     const pid = plain(p.id);
+    const d = date(p, 'Date');
+    const rel = (p.properties?.Food?.relation || []).map((r) => plain(r.id));
+    const foodPid = rel.find((x) => foodById.has(x)) || rel[0] || '';
+    const food = foodPid ? foodById.get(foodPid) : undefined;
+    const servings = r2(num(p, 'Servings') || 1);
+    if (d && food) {
+      logPageByPid.set(pid, { pid, d, foodPid, food, servings, lastEdited: p.last_edited_time || '' });
+    }
     if (knownEntryPages.has(pid)) continue;
     const eid = 'n-' + pid;
     if (shouldTrashEntry(eid, liveEntries, D.entries)) { await trash(pid); continue; }
     if (liveEntries.has(eid)) {
       N.entries[eid] = pid;
-      N.entrySv[eid] = num(p, 'Servings') || 1;
+      N.entrySv[eid] = servings;
       continue;
     }
-    const d = date(p, 'Date');
-    const rel = (p.properties?.Food?.relation || []).map((r) => plain(r.id));
-    const food = rel.map((x) => foodById.get(x)).find(Boolean);
     if (!d || !food) continue;
     const day = (data.days[d] = data.days[d] || { date: d, entries: [], done: {} });
-    const servings = num(p, 'Servings') || 1;
     day.entries.push({ id: eid, meal: 'snacks', name: food.name, servings, per: food.per, u: p.last_edited_time });
     liveEntries.set(eid, p.last_edited_time || '');
     N.entries[eid] = pid;
     N.entrySv[eid] = servings;
     counts.entriesIn++;
   }
+  const processedEntries = new Set();
   for (const [d, day] of Object.entries(data.days)) {
-    for (const e of day.entries || []) {
+    for (const e of [...(day.entries || [])]) {
+      if (!e || !e.id || processedEntries.has(e.id)) continue;
+      processedEntries.add(e.id);
       if (shouldTrashEntry(e.id, liveEntries, D.entries)) continue;
       if (!N.entries[e.id]) {
         const foodPid = await ensureFood(e.name, e.per, !!e.quick);
         const page = await create(LOG_DS, { [logTitleProp]: titleProp(e.name), Date: { date: { start: d } }, Food: { relation: [{ id: foodPid }] }, Servings: { number: e.servings } });
         N.entries[e.id] = plain(page.id);
         N.entrySv[e.id] = e.servings;
+        if (page?.last_edited_time) {
+          noteWriteTime(page.last_edited_time);
+          if (later(page.last_edited_time, e.u)) {
+            e.u = page.last_edited_time;
+            liveEntries.set(e.id, e.u);
+          }
+        }
         counts.entriesOut++;
-      } else if (N.entrySv[e.id] !== e.servings) {
-        if (!DRY) await notion(`/pages/${N.entries[e.id]}`, 'PATCH', { properties: { Servings: { number: e.servings } } });
-        N.entrySv[e.id] = e.servings;
-        counts.servingsUpdated++;
+      } else {
+        const notionEntry = logPageByPid.get(plain(N.entries[e.id]));
+        if (notionEntry) {
+          const edit = diffEntryEdit(e, d, notionEntry, N.entrySv[e.id], data.meta.notionSyncedAt);
+          if (edit?.direction === 'toLocal') {
+            const oldU = e.u || '';
+            let newU = nextIsoAfter(edit.u, oldU);
+            if (edit.date && edit.date !== d) {
+              const moveTomb = oldU || '1970-01-01T00:00:00.000Z';
+              if (!D.entries[e.id] || later(moveTomb, D.entries[e.id])) D.entries[e.id] = moveTomb;
+              newU = nextIsoAfter(newU, D.entries[e.id]);
+              day.entries = (day.entries || []).filter((x) => x && x.id !== e.id);
+              const destDay = (data.days[edit.date] = data.days[edit.date] || { date: edit.date, entries: [], done: {} });
+              e.servings = edit.servings;
+              e.name = edit.name;
+              e.per = edit.per;
+              e.u = newU;
+              destDay.entries.push(e);
+              data.meta.stamp.days[d] = newU;
+              data.meta.stamp.days[edit.date] = newU;
+            } else {
+              e.servings = edit.servings;
+              e.name = edit.name;
+              e.per = edit.per;
+              e.u = newU;
+              if (later(newU, data.meta.stamp.days[d])) data.meta.stamp.days[d] = newU;
+            }
+            liveEntries.set(e.id, newU);
+            N.entrySv[e.id] = edit.servings;
+            counts.entriesUpdatedFromNotion++;
+          } else if (edit?.direction === 'toNotion') {
+            const props = { Servings: { number: edit.servings } };
+            if (notionEntry.d !== d) props.Date = { date: { start: d } };
+            const spec = resolveFoodSpec(e.name, e.per, !!e.quick, foodMacrosBySlug);
+            if (notionEntry.food.id !== spec.id) {
+              const foodPid = await ensureFood(e.name, e.per, !!e.quick);
+              props.Food = { relation: [{ id: foodPid }] };
+              props[logTitleProp] = titleProp(e.name);
+            }
+            if (!DRY) {
+              const res = await notion(`/pages/${N.entries[e.id]}`, 'PATCH', { properties: props });
+              if (res?.last_edited_time) {
+                noteWriteTime(res.last_edited_time);
+                if (later(res.last_edited_time, e.u)) {
+                  e.u = res.last_edited_time;
+                  liveEntries.set(e.id, e.u);
+                }
+              }
+            }
+            N.entrySv[e.id] = edit.servings;
+            counts.servingsUpdated++;
+          }
+        } else if (N.entrySv[e.id] !== e.servings) {
+          if (!DRY) {
+            const res = await notion(`/pages/${N.entries[e.id]}`, 'PATCH', { properties: { Servings: { number: e.servings } } });
+            if (res?.last_edited_time) {
+              noteWriteTime(res.last_edited_time);
+              if (later(res.last_edited_time, e.u)) {
+                e.u = res.last_edited_time;
+                liveEntries.set(e.id, e.u);
+              }
+            }
+          }
+          N.entrySv[e.id] = e.servings;
+          counts.servingsUpdated++;
+        }
       }
     }
   }
@@ -400,7 +665,8 @@ async function main() {
   }
 
   if (DRY) { console.log('Dry run, nothing written.', counts); return; }
-  data.meta.notionSyncedAt = new Date().toISOString();
+  const syncedNow = new Date().toISOString();
+  data.meta.notionSyncedAt = later(maxWriteTime, syncedNow) ? maxWriteTime : syncedNow;
   // Keep anything the app saved while this ran, plus the Notion links made here.
   const fresh = await readGist(gistId);
   const out = fresh ? merge(fresh, data) : data;
