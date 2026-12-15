@@ -6,6 +6,10 @@
   'use strict';
   const GIST_FILE = 'macros.json';
   const SETTINGS_KEY = 'macros.sync.v1';
+  const ACTIONS_KEY = 'macros.actions.v1';
+  const SHARED_ACTIONS_KEY = 'ey3three.actions.v1';
+  const FOCUS_ACTIONS_KEY = 'focus.actions.v1';
+  const WORKFLOW_PATH = '/repos/Ey3Three/macros/actions/workflows/notion-sync.yml';
   const API = 'https://api.github.com';
   const now = () => new Date().toISOString();
   const later = (a, b) => (a || '') > (b || '');
@@ -182,7 +186,110 @@
     if (res.status === 401) throw new SyncError('GitHub rejected the token.', 401);
     if (res.status === 404 && method === 'GET') return null;
     if (!res.ok) throw new SyncError('GitHub returned ' + res.status + '.', res.status);
+    if (res.status === 204) return null;
     return res.json();
+  }
+
+  function parseStoredToken(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('{')) {
+      try {
+        const obj = JSON.parse(trimmed);
+        return typeof obj?.token === 'string' ? obj.token.trim() : '';
+      } catch {
+        return '';
+      }
+    }
+    return trimmed;
+  }
+
+  function readActionsToken() {
+    try {
+      for (const key of [ACTIONS_KEY, SHARED_ACTIONS_KEY, FOCUS_ACTIONS_KEY]) {
+        const tok = parseStoredToken(localStorage.getItem(key));
+        if (tok) return tok;
+      }
+    } catch { /* ignore */ }
+    return '';
+  }
+
+  function saveActionsToken(token) {
+    const trimmed = String(token || '').trim();
+    try {
+      if (trimmed) {
+        localStorage.setItem(ACTIONS_KEY, trimmed);
+        localStorage.setItem(SHARED_ACTIONS_KEY, trimmed);
+      } else {
+        localStorage.removeItem(ACTIONS_KEY);
+        localStorage.removeItem(SHARED_ACTIONS_KEY);
+      }
+    } catch { /* ignore */ }
+  }
+
+  async function actionsReq(token, path, init = {}) {
+    const res = await fetch(API + path, fetchOpts({
+      ...init,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: 'Bearer ' + token,
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+    }));
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      throw new SyncError('Actions token needs "Actions: Read and write" for Ey3Three/macros (or all 4 repos).', res.status);
+    }
+    if (!res.ok) {
+      throw new SyncError('GitHub Actions returned ' + res.status + '.', res.status);
+    }
+    if (res.status === 204) return null;
+    return res.json();
+  }
+
+  async function runNotionSync(actionsToken, onStatus, opts = {}) {
+    const token = String(actionsToken || '').trim();
+    if (!token) {
+      throw new SyncError('Missing GitHub Actions token.', 401);
+    }
+    const pollIntervalMs = opts.pollIntervalMs ?? 3000;
+    const timeoutMs = opts.timeoutMs ?? 120000;
+    const runsPath = WORKFLOW_PATH + '/runs?event=workflow_dispatch&per_page=5';
+
+    // Record latest existing workflow_dispatch run ID before dispatching (avoids clock-skew bugs).
+    const before = await actionsReq(token, runsPath, { method: 'GET' });
+    const beforeRuns = Array.isArray(before?.workflow_runs) ? before.workflow_runs : [];
+    const prevId = beforeRuns.reduce((max, r) => Math.max(max, Number(r?.id) || 0), 0);
+
+    if (onStatus) onStatus('Syncing Notion…');
+    await actionsReq(token, WORKFLOW_PATH + '/dispatches', {
+      method: 'POST',
+      body: JSON.stringify({ ref: 'main' }),
+    });
+
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+      let data;
+      try {
+        data = await actionsReq(token, runsPath, { method: 'GET' });
+      } catch (err) {
+        if (err && (err.status === 401 || err.status === 403 || err.status === 404)) throw err;
+        continue;
+      }
+      const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+      const match = runs.find((r) => (Number(r?.id) || 0) > prevId);
+      if (match) {
+        if (match.status === 'completed') {
+          return match.conclusion === 'success';
+        }
+        if (onStatus) {
+          onStatus(match.status === 'in_progress' ? 'Syncing Notion…' : 'Syncing Notion…');
+        }
+      }
+    }
+    throw new SyncError('Notion sync timed out. Check GitHub Actions.', 408);
   }
   async function findGist(token) {
     for (let page = 1; page <= 10; page++) {
@@ -256,6 +363,7 @@
   // ---------- runtime ----------
   let app = null;
   let busy = false;
+  let notionBusy = false;
   let timer = null;
   let last = 0;
   let rev = 0;
@@ -266,6 +374,133 @@
     if (!el) return;
     el.classList.toggle('ok', !!ok);
     el.lastElementChild.textContent = text;
+  }
+
+  function showToast(msg) {
+    if (app && typeof app.toast === 'function') {
+      app.toast(msg);
+      return;
+    }
+    const el = document.getElementById('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.hidden = false;
+    setTimeout(() => { el.hidden = true; }, 3200);
+  }
+
+  function setSyncBtnState(isBusy, label) {
+    const btn = document.getElementById('syncBtn');
+    if (btn) {
+      btn.disabled = !!isBusy;
+      btn.classList.toggle('syncing', !!isBusy);
+      btn.textContent = label || (isBusy ? 'Syncing…' : 'Sync');
+    }
+    const targetBtn = document.getElementById('syncNotionBtn');
+    if (targetBtn) {
+      targetBtn.disabled = !!isBusy;
+      targetBtn.textContent = isBusy ? 'Syncing Notion…' : 'Sync with Notion';
+    }
+  }
+
+  function closeNotionSyncBar() {
+    const bar = document.getElementById('notionSyncBar');
+    if (!bar) return;
+    bar.hidden = true;
+    bar.innerHTML = '';
+  }
+
+  function openNotionSyncBar(errorMsg) {
+    const bar = document.getElementById('notionSyncBar');
+    if (!bar) return;
+    const hasExisting = !!readActionsToken();
+    bar.innerHTML =
+      '<div class="sync-bar-head"><span class="eyebrow">Notion Two-Way Sync</span></div>' +
+      (errorMsg ? '<div class="sync-bar-err" id="syncBarErr"></div>' : '') +
+      '<p class="sync-bar-hint">Needs a fine-grained token with <b>Actions: Read and write</b> for <b>Ey3Three/macros</b> (tip: select focus, macros, Tracker &amp; study so one token works everywhere). <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Create token ↗</a></p>' +
+      '<div class="sync-bar-row">' +
+      '<input type="password" id="actionsTokIn" autocomplete="off" placeholder="GitHub fine-grained token (Actions: Read &amp; write)" aria-label="GitHub Actions token">' +
+      '<button class="btn sm" type="button" id="actionsTokSave">Save</button>' +
+      '<button class="btn sm ghost" type="button" id="actionsTokCancel">Cancel</button>' +
+      (hasExisting ? '<button class="btn link" type="button" id="actionsTokClear">Clear saved token</button>' : '') +
+      '</div>';
+    if (errorMsg) {
+      const errEl = document.getElementById('syncBarErr');
+      if (errEl) errEl.textContent = errorMsg;
+    }
+    bar.hidden = false;
+    const input = document.getElementById('actionsTokIn');
+    const saveBtn = document.getElementById('actionsTokSave');
+    const cancelBtn = document.getElementById('actionsTokCancel');
+    const clearBtn = document.getElementById('actionsTokClear');
+    const doSave = () => {
+      const val = String(input?.value || '').trim();
+      if (!val) return;
+      saveActionsToken(val);
+      closeNotionSyncBar();
+      renderSetup();
+      syncWithNotion();
+    };
+    if (saveBtn) saveBtn.onclick = doSave;
+    if (cancelBtn) cancelBtn.onclick = closeNotionSyncBar;
+    if (clearBtn) {
+      clearBtn.onclick = () => {
+        saveActionsToken('');
+        closeNotionSyncBar();
+        renderSetup();
+        showToast('Cleared saved Actions token.');
+      };
+    }
+    if (input) {
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); doSave(); }
+        if (ev.key === 'Escape') { ev.preventDefault(); closeNotionSyncBar(); }
+      });
+      input.focus();
+    }
+  }
+
+  async function syncWithNotion() {
+    if (notionBusy) return false;
+    setSyncBtnState(true, 'Syncing…');
+    try {
+      await syncNow();
+      const actionsToken = readActionsToken();
+      if (!actionsToken) {
+        setSyncBtnState(false, 'Sync');
+        openNotionSyncBar();
+        return false;
+      }
+      notionBusy = true;
+      closeNotionSyncBar();
+      chip('Syncing Notion…', false);
+      setSyncBtnState(true, 'Syncing Notion…');
+      const ok = await runNotionSync(actionsToken, (st) => chip(st, false));
+      if (!ok) {
+        chip('Notion sync failed', false);
+        showToast('Notion sync did not succeed. Check GitHub Actions.');
+        return false;
+      }
+      await syncNow();
+      if (settings().token) {
+        chip('Synced', true);
+        showToast('Synced with Notion');
+      } else {
+        showToast('Notion synced · Add a Gist token on Targets to pull changes here.');
+      }
+      return true;
+    } catch (err) {
+      if (err && (err.status === 401 || err.status === 403 || err.status === 404)) {
+        chip('Actions token needed', false);
+        openNotionSyncBar(err.message);
+      } else {
+        chip('Notion sync error', false);
+        showToast(err && err.message ? err.message : 'Notion sync failed.');
+      }
+      return false;
+    } finally {
+      notionBusy = false;
+      setSyncBtnState(false, 'Sync');
+    }
   }
 
   async function syncNow() {
@@ -327,9 +562,19 @@
     const slot = document.getElementById('syncSetup');
     if (!slot) return;
     const s = settings();
+    const hasActions = !!readActionsToken();
     if (s.token) {
-      slot.innerHTML = '<p class="small muted" style="margin:0 0 8px">Syncing between devices through a private GitHub gist. Every hour, new foods, meals and weigh-ins also go to your Nutrition Dashboard in Notion.</p><div class="actions"><button class="btn sm" type="button" id="syncNowBtn">Sync now</button><button class="btn link" type="button" id="syncOff">Stop syncing on this device</button></div>';
+      slot.innerHTML =
+        '<p class="small muted" style="margin:0 0 8px">Syncing between devices through a private GitHub gist. Two-way Notion sync runs hourly or on demand via the Sync button.</p>' +
+        '<div class="actions">' +
+        '<button class="btn sm" type="button" id="syncNotionBtn">Sync with Notion</button>' +
+        '<button class="btn sm ghost" type="button" id="syncNowBtn">Sync Gist</button>' +
+        '<button class="btn link" type="button" id="actionsTokBtn">' + (hasActions ? 'Change Actions token' : 'Set Actions token') + '</button>' +
+        '<button class="btn link" type="button" id="syncOff">Stop syncing on this device</button>' +
+        '</div>';
+      document.getElementById('syncNotionBtn').onclick = syncWithNotion;
       document.getElementById('syncNowBtn').onclick = syncNow;
+      document.getElementById('actionsTokBtn').onclick = () => openNotionSyncBar();
       document.getElementById('syncOff').onclick = () => { saveSettings({}); renderSetup(); chip('This device only', false); };
       return;
     }
@@ -355,6 +600,7 @@
 
   window.MacroSync = {
     SyncError, ensure, touch, tomb, dayChanged, merge, canonical, sameData, gh, readGist,
+    readActionsToken, saveActionsToken, runNotionSync, syncWithNotion,
     syncNow,
     changed,
     start(hooks, opts = {}) {
@@ -362,6 +608,8 @@
       timer = null;
       app = hooks;
       renderSetup();
+      const headerSyncBtn = document.getElementById('syncBtn');
+      if (headerSyncBtn) headerSyncBtn.onclick = syncWithNotion;
       if (opts.immediate !== false) syncNow();
       if (!listenersBound) {
         listenersBound = true;
